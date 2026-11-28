@@ -13,7 +13,7 @@ Writes the one thing a failed run leaves behind. Because every worktree is remov
 ## Boundary
 
 - **Allowed:** `node:fs`/`node:path`. It renders and writes; it runs nothing.
-- **Forbidden:** `git`, `gh`, the agent, task files, and every other module. Everything it prints arrives as a plain object: the task, the outcome, the branch, the verify command and its tail, the log path, and the diff stat and patch computed by the caller.
+- **Forbidden:** `git`, `gh`, the agent, task files, and every other module. Everything it prints arrives as a plain object: the task, the outcome, the branch, the verify command and its tail, the log path, and the diff stat and patch — fetched by the caller through `worktree.diff()`.
 - **Depends on:** nothing. It is a pure function from a result object to a markdown file, which is what makes it testable with a golden file.
 
 ## Where it goes
@@ -28,7 +28,7 @@ The reader is you, ten minutes or ten hours later, in a bad mood. Every report a
 
 1. **What happened** — outcome (`agent-failed`, `no-changes`, `verify-failed`, `publish-failed`), the task's duration, and one line of cause.
 2. **What the agent tried** — the last 50 non-empty lines of verification output (or the agent's, for `agent-failed`) and the log path for the rest.
-3. **Whether the work still exists** — the branch, whether it is kept locally or was pushed, and the exact command to look at it (`git diff main...factory/001-add-dark-mode`).
+3. **Whether the work still exists** — the branch, whether it is kept locally (with its `wip:` commit) or was pushed, and the exact command to look at it (`git diff main...factory/001-add-dark-mode`).
 4. **What is left to do** — one line, chosen by outcome, not generated prose: for `verify-failed`, "the tests fail on this branch; inspect, fix by hand, or rewrite the task"; for `publish-failed`, the exact `gh` command to finish.
 
 ```markdown
@@ -37,7 +37,7 @@ The reader is you, ten minutes or ten hours later, in a bad mood. Every report a
 Ran 12m41s. Verification failed after one fix turn.
 
 - worktree: removed
-- branch:   factory/001-add-dark-mode  (kept locally, never pushed)
+- branch:   factory/001-add-dark-mode  (kept locally, unpushed, holds a wip commit)
 - inspect:  `git diff main...factory/001-add-dark-mode`
 - verify:   `bun test` — exit 1
 - log:      `.swfactory/logs/001-add-dark-mode.log`
@@ -51,13 +51,13 @@ Ran 12m41s. Verification failed after one fix turn.
 
 ## The diff
 
-The patch is included — up to 300 lines, then a truncation notice naming the branch. This is the one place where "the branch still exists" earns its keep: the report carries the stat always and the patch for small changes, and the branch carries the rest. A report that silently omits an 800-line diff would be worse than one that says it did.
+The patch is included — up to 300 lines, then a truncation notice naming the branch. The stat is always complete and the patch is the readable part of the attempt; beyond the cap, the kept branch holds the rest, which is why a failed attempt is committed before its worktree goes away. A report that silently omitted an 800-line diff would be worse than one that says it did.
 
 ## Rules
 
 - **Reports are never committed.** They live in the gitignored `.swfactory/` and contain a transcript that may include file contents and environment strings. The header says so, and `ensureIgnored` guarantees the directory cannot be accidentally staged.
 - **No editorialising.** Sections are filled from the result object or omitted; the module never summarises an agent's reasoning, because it cannot read it (architecture invariant 5).
-- **A report is always written for a failed task**, including when the failure was a crash or a `SIGINT` abort — in the abort case the outcome is `interrupted` and the branch is kept like any other.
+- **A report is written for every failed task, and only for a failed task.** An interrupted one (`SIGINT` abort, crash) returns to `pending` and runs again with a clean worktree, so it has nothing to report: the attempt was abandoned on purpose, not rejected by verification.
 
 ## Testing
 

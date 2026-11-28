@@ -22,7 +22,7 @@ Two sources, one precedence: a task's `## Verify` section if present, otherwise 
 
 The section's content is used **verbatim** as a shell script — not its first line, not a bullet list, not re-joined. A task may therefore carry a multi-line check (`bun test src/settings && bun run lint`) without needing a second feature, and there is exactly one rule to remember: what is written there is what runs.
 
-Invoked as `sh -c <command>` with the worktree as the working directory and the user's environment, plus `SWFACTORY_TASK` and `SWFACTORY_WORKTREE`. Output goes to `.swfactory/logs/<task-id>-verify.log` (truncated per invocation, appended by the fix turn's own run under a separator) and streams to the terminal with the task prefix, like the agent's.
+Invoked as `sh -c <command>` with the worktree as the working directory and the user's environment, plus `SWFACTORY_TASK` and `SWFACTORY_WORKTREE`. Output appends to the task's single log, `.swfactory/logs/<task-id>.log`, under a `--- verify ---` separator (see [swfactory-worker](../worker/SPEC.md)) and streams to the terminal with the same `[<task-id>]` prefix as the agent's.
 
 ## Outcome
 
@@ -40,4 +40,4 @@ Verification is only as good as the command. A project whose test script is `ech
 
 ## Testing
 
-Fake commands in a temp directory, no real test runner required: exit 0 and exit 1, a command that prints and exits non-zero, timeout with a child that ignores `SIGTERM`, output captured and tailed correctly when it exceeds 50 lines, log truncation per invocation, task-section precedence over config, and a section containing shell metacharacters running as written rather than being split on whitespace.
+Fake commands in a temp directory, no real test runner required: exit 0 and exit 1, a command that prints and exits non-zero, timeout with a child that ignores `SIGTERM`, output captured and tailed correctly when it exceeds 50 lines, appending to the attempt's log under its own separator, task-section precedence over config, and a section containing shell metacharacters running as written rather than being split on whitespace.

@@ -43,6 +43,7 @@ pending ──claim──▶ running ──verified, PR opened──▶ done
 
 - **Claim is atomic and happens first.** `pending → running` is written before the worktree exists, so a task can never be started twice, and a crash always leaves evidence of what was in flight.
 - **A failed task is parked, not retried.** `failed` tasks are skipped by `swfactory run`; `swfactory run --retry <id>` resets one to `pending`. The queue keeps draining through a failure.
+- **A failure parks the attempt, not just the report.** Changes left in a failing worktree are committed as `wip: <task title>` on the task's own branch before the worktree is removed, so the work is inspectable with one `git diff`. A `wip:` commit is never pushed: only verification earns a push.
 - **Recovery is a status sweep, not a journal.** A task in `running` whose recorded process is gone is reset to `pending` at the start of the next run. This is the mechanism behind the recoverability requirement in the goal doc, which is still unconfirmed there.
 - **`status` reads the same files `run` writes** — it holds no state of its own, so it cannot disagree with a running factory.
 
@@ -53,7 +54,7 @@ Status values are exactly `pending`, `running`, `failed`, and `done`. Opening th
 1. **The user's checkout is never touched — except for `.swfactory/tasks/` and one additive `.gitignore` repair.** No commit, checkout, reset, or staging in the main working tree; no writes to source files. The writes are the atomic frontmatter transitions on task files (write temp file, rename) and appending the factory's ignored paths to `.gitignore` when they are missing (never reordering or reformatting what is there, never committing the result). Uncommitted work in the main checkout is irrelevant to the factory, because worktrees are created from the base branch's commit, not from the working tree.
 2. **Only verified work reaches a pull request.** Commit, push, and `gh pr create` happen only after the task's verification command exits zero in its worktree.
 3. **Nothing is pushed to the base branch, and nothing is force-pushed.** A task owns exactly one branch, `factory/<task-id>`, created from the base branch.
-4. **A task's edits exist only inside its own worktree.** Failure, interruption, and completion all remove that worktree; a branch outlives a failed task only if it was pushed.
+4. **A task's work lives in its worktree or its branch, never in the main checkout.** The worktree is removed on every exit path. A failed attempt survives as a `wip:` commit on an unpushed branch; a successful one as a pushed branch and a pull request.
 5. **The worker is opaque.** swfactory passes a prompt file and a worktree, and reads only the exit code and the worktree's diff — never the agent's prose. This is what keeps it vendor-neutral.
 6. **Git mutations are serialized.** Worktree create/remove and commit go through one queue, because concurrent `git` writes in one repository contend on `index.lock`. Concurrency is over tasks, not over git.
 
@@ -76,7 +77,7 @@ Single npm package; each module is a directory with its own `SPEC.md` as it land
 | `worker` | Prompt file assembly, spawning the agent command, timeout, log capture | — |
 | `verify` | Running the effective verification command in a worktree | — |
 | `publish` | Commit, push, `gh pr create` | worktree |
-| `report` | Failure reports and the end-of-run summary | — |
+| `report` | Failure reports | — |
 
 `config` is parsed once by `cli` and passed down as a plain value; no module reads files for configuration. `worktree` and `publish` share git; nothing else has edges into another leaf. The run loop lives in `cli` and is the only module that knows the whole sequence — it is deliberately the one place to read to understand a run.
 
@@ -86,9 +87,13 @@ Single npm package; each module is a directory with its own `SPEC.md` as it land
 .swfactory/
   tasks/<id>.md     committed — the queue, one state machine per file
   worktrees/<id>/   gitignored — one per running task
+  prompts/<id>.md   gitignored — the prompt for the last attempt
   reports/<id>.md   gitignored — failure reports
   logs/<id>.log     gitignored — raw agent and verification output
+  lock              gitignored — the pid holding this repository
 ```
+
+The ignored paths are covered by one block rather than a line per file — `.swfactory/*` with `!.swfactory/tasks/` — so a file added to the directory later cannot silently leak into a commit.
 
 Committing `tasks/` is the point: the backlog and its history live in the repository and travel with it. The rest is disposable and must survive deletion — a report's content is also printed to the terminal at failure time.
 
@@ -97,17 +102,17 @@ Committing `tasks/` is the point: the backlog and its history live in the reposi
 The configuration names a command template; swfactory substitutes two placeholders and spawns it with `sh -c` in the task's worktree:
 
 ```toml
-base_branch = "main"
-concurrency  = 1
-verify       = "bun test"          # a task's `## Verify` section overrides it
+base_branch            = "main"
+concurrency            = 1
+verify                 = "bun test"   # a task's `## Verify` section overrides it
+verify_timeout_minutes = 10
 
 [worker]
 command         = "claude -p {prompt_file}"   # or codex, pi, your own script
 timeout_minutes = 30
 ```
 
-- `{prompt_file}` — a generated markdown file holding the task body, the branch, and the instruction to implement and verify.
-- `{worktree}` — the absolute path the agent must work in.
+`{prompt_file}` and `{worktree}` are the only substitutions; what goes into the prompt is [swfactory-worker](src/worker/SPEC.md)'s business.
 
 The prompt travels as a file rather than as an argument: task bodies are long, and quoting arbitrary markdown through a shell template is a bug factory.
 

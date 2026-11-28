@@ -37,19 +37,33 @@ Fresh names are not cosmetic: an earlier attempt's branch was pushed, a pull req
 | Call | Effect |
 | --- | --- |
 | `prepareBase(remote, baseBranch)` | Fetch and resolve; returns the pinned sha. Called once per run. |
-| `ensureIgnored()` | Guarantees `.swfactory/worktrees/`, `reports/` and `logs/` are ignored, appending the missing lines to `.gitignore`. Called once per run, before `prepareBase`. |
+| `ensureIgnored()` | Guarantees the `.swfactory/` paths are ignored, appending the missing block to `.gitignore`. Called once per run, before `prepareBase`. |
 | `create(taskId, baseSha)` | `git worktree add .swfactory/worktrees/<task-id> -b factory/<task-id>-<attempt> <baseSha>`; returns the worktree path and branch. |
-| `commit(worktree, message)` | Stage everything in that worktree and commit. Returns the commit sha; the only commit path in the codebase. |
-| `remove(worktree, {keepBranch})` | `git worktree remove --force`, then delete the local branch unless it was pushed or `keepBranch` is set (a failed task keeps its branch — its edits were never pushed and would otherwise be lost). |
+| `commit(worktree, message)` | Stage everything in that worktree and commit. Returns the commit sha; the only commit path in the codebase, used both for a verified task's commit and for the `wip:` commit that parks a failure. |
+| `diff(branch, baseSha, {maxLines})` | `git diff --stat` plus the patch between the base and the branch, truncated at `maxLines` with a notice. The only way any caller sees a diff — the report module renders it, it does not obtain it. |
+| `remove(worktree, {keepBranch})` | `git worktree remove --force`, then delete the local branch too, unless it was pushed or `keepBranch` is set — an attempt that left a `wip:` commit is kept, since deleting it would destroy the only copy of the edits. |
 | `push(branch)` | `git push -u origin <branch>`. Never forced; a rejection is returned as-is. |
 | `hasChanges(worktree)` | `git status --porcelain` → boolean. The run's only view of "did the agent change anything", used to fail an empty task before verification. |
 | `pushedBranches()` | Local branches with an upstream, used to decide attempt numbers. |
 
-Worktrees live under `.swfactory/worktrees/<task-id>` and are removed on every exit path — success, failure, interruption. Nothing keeps a failed worktree: the report carries the diff and the output, so a half-built tree would add disk and a cleanup state without adding evidence.
+Worktrees live under `.swfactory/worktrees/<task-id>` and are removed on every exit path — success, failure, interruption. Nothing keeps a failed worktree: a half-built tree adds disk and a cleanup state without adding evidence, because the attempt has already been committed to its branch (below) and the report carries the output.
 
-`.swfactory/worktrees/` must be ignored by git. Rather than refusing to run, `ensureIgnored()` repairs it: a missing entry is appended to `.gitignore` in one atomic write, keeping the file's existing content and line endings and appending a small `.swfactory/` block at the end. It never reorders, deduplicates or reformats what is already there, and it does not commit the change — the diff waits for the user, like every other write outside a worktree. `swfactory init` writes the same block, so most runs find nothing to repair.
+## Parking a failed attempt
 
-The one case it cannot repair is a worktree path that is *already tracked* — force-added or committed by an earlier mistake. `git ls-files` on that path is then non-empty, and `create` fails with the paths it found, because un-tracking someone's committed files is not a decision a queue runner gets to make.
+The run loop commits whatever a failing worktree still holds — message `wip: <task title>` — before removing it, then calls `remove(worktree, {keepBranch: true})`. Verification never ran green, so the branch is never pushed; it exists so that `git diff <base>...factory/<task-id>` shows the work and `swfactory run --retry` starts from a clean slate instead of from a lost attempt. A task that leaves no changes (`no-changes`, or an agent that only talked) has no commit to keep, and its empty branch is deleted with the worktree.
+
+The commit itself is a plain `commit()`: this module has one commit path, and a `wip:` commit differs from a shipped one only in who pushes it (nobody).
+
+`.swfactory/worktrees/` must be ignored by git. Rather than refusing to run, `ensureIgnored()` repairs it: a missing entry is appended to `.gitignore` in one atomic write, keeping the file's existing content and line endings and appending this block at the end:
+
+```gitignore
+.swfactory/*
+!.swfactory/tasks/
+```
+
+Two lines rather than five: the wildcard covers whatever the directory grows later (`lock`, `prompts/`) and the single negation keeps the queue tracked, which is the one thing that must be committed. It never reorders, deduplicates or reformats what is already there, and it does not commit the change — the diff waits for the user, like every other write outside a worktree. `swfactory init` writes the same block, so most runs find nothing to repair.
+
+The one case it cannot repair is a `.swfactory/` path outside `tasks/` that is *already tracked* — force-added or committed by an earlier mistake. `git ls-files` on that path is then non-empty, and the run fails naming the paths it found, because un-tracking someone's committed files is not a decision a queue runner gets to make.
 
 ## Serialization
 
@@ -64,4 +78,4 @@ Every call in this module runs through one process-wide mutex held for the durat
 
 ## Testing
 
-Against a temporary repository with a bare remote: base resolution and pinning, the fetch-failure abort, attempt numbering across existing local and remote branches, worktree creation from the pinned sha, cleanup on each exit path, `.gitignore` repair (missing entry, existing entry, trailing-newline preserved, already-tracked path rejected), and — for serialization — two concurrent `create` calls that both succeed where an unserialized run would hit `index.lock`.
+Against a temporary repository with a bare remote: base resolution and pinning, the fetch-failure abort, attempt numbering across existing local and remote branches, worktree creation from the pinned sha, cleanup on each exit path with and without `keepBranch`, `.gitignore` block repair (missing block, existing block, trailing-newline preserved, already-tracked path rejected), diff stat and truncation, and — for serialization — two concurrent `create` calls that both succeed where an unserialized run would hit `index.lock`.

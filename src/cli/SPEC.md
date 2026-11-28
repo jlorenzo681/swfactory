@@ -28,7 +28,7 @@ That is the whole surface. Anything not listed is not a hidden flag: a new comma
 
 ## `init`
 
-Never overwrites: an existing `swfactory.toml` makes it stop with a message and exit 1. Otherwise it writes `swfactory.toml` (commented worker block, `concurrency = 1`), creates `.swfactory/tasks/`, and appends the `.swfactory/` ignore block through `worktree.ensureIgnored()`.
+Never overwrites: an existing `swfactory.toml` makes it stop with a message and exit 1. Otherwise it writes `swfactory.toml` (commented worker block, `concurrency = 1`), creates `.swfactory/tasks/`, and appends the `.swfactory/` ignore block through `worktree.ensureIgnored()`. It never starts a run, so the exit codes below apply to it only as far as 0 and 1.
 
 The verify command is detected from the project's own files, first match wins: `package.json` script `test`, `bun.lockb`/`bun.lock` → `bun test`, `Cargo.toml` → `cargo test`, `go.mod` → `go test ./...`, `pyproject.toml` → `pytest`. Nothing found writes the setting as a commented placeholder, and the first `run` then refuses with the line to fill in — a wrong guess that silently runs nothing is worse than an obvious hole.
 
@@ -37,10 +37,10 @@ The verify command is detected from the project's own files, first match wins: `
 The order is the contract; each step exists because running it later breaks something.
 
 1. **Parse and load.** `config` validates `swfactory.toml`. Invalid → exit **2**, naming the file and the key.
-2. **Retry, if asked.** `--retry <id>` calls `queue.retry(id)` — `failed → pending` — and nothing else. An unknown or non-failed id → exit 2.
-3. **Lock.** `queue` acquires `.swfactory/lock`; held by a live pid → exit **2** ("already running, pid N").
+2. **Lock.** `queue` acquires `.swfactory/lock`; held by a live pid → exit **2** ("already running, pid N").
+3. **Retry, if asked.** `--retry <id>` calls `queue.retry(id)` — `failed → pending` — and nothing else. An unknown or non-failed id → exit 2. It runs *inside* the lock: a retry is a task-file write, and the lock is what makes the queue the single writer.
 4. **Ignore repair.** `worktree.ensureIgnored()`.
-5. **Base and preflight.** `worktree.prepareBase()` → one fetch, one pinned sha; `publish.preflight()` → `gh` present and authenticated. Either failure → exit **2** (git's stderr verbatim), before anything is claimed.
+5. **Base and preflight.** `worktree.prepareBase()` → one fetch, one pinned sha; `publish.preflight()` → `gh` present and authenticated. Either failure → exit **2** with the tool's stderr verbatim, before anything is claimed.
 6. **Sweep.** Every `running` task whose pid is dead goes back to `pending`. This is the crash recovery, and it happens after the lock so two runs cannot sweep each other's claims.
 7. **Drain.** While a slot is free and `queue.next()` yields a task: claim, then run the task pipeline below. `--once` stops after the first claim.
 8. **Summary and exit.** Release the lock, print the summary, exit with the code below.
@@ -56,8 +56,8 @@ claim → worktree.create → worker.run → worktree.hasChanges
       → worktree.remove                                   (always, on every path)
 ```
 
-- `no-changes` or `agent-failed` from the worker, a red verification after the fix turn, or a publish failure → `queue.fail` plus a report; the slot frees and the queue keeps draining (architecture invariant: a failure never stalls a run).
-- `worktree.remove` is in a `finally`, so a throw anywhere still cleans up; `keepBranch` is set for a failed task, whose edits were never pushed. A failure in `remove` itself is logged and does not change the task's outcome.
+- `no-changes` or `agent-failed` from the worker, a red verification after the fix turn, or a publish failure → park the attempt: `worktree.hasChanges` → `worktree.commit('wip: <title>')` → `queue.fail` → `worktree.remove({keepBranch})`, plus a report. The slot frees and the queue keeps draining (architecture invariant: a failure never stalls a run).
+- `worktree.remove` is in a `finally`, so a throw anywhere still cleans up; `keepBranch` is set when the branch holds the `wip:` commit or was pushed. A failure in `remove` itself is logged and does not change the task's outcome.
 - The pipeline is per task and shares no mutable state with a sibling task's pipeline. The run loop's only shared structure is the slot counter.
 
 ## Ctrl-C
@@ -69,6 +69,7 @@ A second `SIGINT` aborts the in-flight tasks: the agent's process group is kille
 ## Terminal
 
 - Task output arrives pre-prefixed from `worker` as `[<task-id>] …`; the loop adds only its own status lines and never interleaves a partial line.
+- `status` prints one line per task: id, status, and then whichever of the three applies — the elapsed time for `running` (from the claim token's timestamp, the only clock the factory has), the PR link for `done`, the report path for `failed`.
 - The summary is one block: counts (`done`, `failed`, refused), a line per pull request, and a path per failure report. The refusal list names the file and what was missing.
 - Colour is used only for status words and is disabled when stdout is not a TTY or `NO_COLOR` is set.
 
@@ -78,11 +79,11 @@ A second `SIGINT` aborts the in-flight tasks: the agent's process group is kille
 | --- | --- |
 | `0` | Every task that was run ended `done` (or there was nothing to do). |
 | `1` | At least one task `failed` **or** at least one task file was refused. The run finished; the work did not all succeed. |
-| `2` | The run never started: bad config, `--retry` of an unknown task, lock held, fetch failed. |
+| `2` | The run never started: bad config, `--retry` of an unknown task, lock held, fetch failed, `gh` missing or unauthenticated. |
 | `130` | Interrupted and aborted by a second `SIGINT`. |
 
 `status` always exits 0: it reports state, it does not judge it. Its only non-zero case is failing to read the queue at all (2).
 
 ## Testing
 
-End to end against a temporary repository with a fake agent, which is the only way to test the order that matters: config error before lock, lock before fetch, fetch before claim, sweep before claim, `--once` stopping after one task, a failing task not stopping the drain, cleanup on every pipeline exit, first-`SIGINT` letting a task finish, second-`SIGINT` releasing it, and each exit code above.
+End to end against a temporary repository with a fake agent, which is the only way to test the order that matters: config error before lock, lock before retry, retry before fetch, fetch before claim, sweep before claim, `--once` stopping after one task, a failing task not stopping the drain, a failed attempt leaving a `wip:` commit on a kept branch, cleanup on every pipeline exit, first-`SIGINT` letting a task finish, second-`SIGINT` releasing it, and each exit code above.

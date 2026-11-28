@@ -74,15 +74,15 @@ The smallest useful first build — each capability exists because a goal above 
 - **`swfactory run`** drains the pending queue, up to the configured concurrency, and gives each task its own worktree and branch.
 - **The worker contract** is prompt in, code out: the task file and the repository go to the configured agent command, and the edits it makes in the worktree are the result.
 - **Verification before review.** The configured test command runs in the task's worktree; only a task that passes is committed, pushed, and turned into a pull request.
-- **Failure reports.** A task that fails verification or exhausts the agent's turn budget becomes `failed` with a report at `.swfactory/reports/<task>.md`; the queue keeps going.
+- **Failure reports.** A task that fails verification, or whose agent fails or times out, becomes `failed` with a report at `.swfactory/reports/<task>.md`; the queue keeps going.
+- **A failed attempt is preserved, never published.** Whatever the agent changed is committed as `wip: <task title>` on the task's branch and left unpushed, so the work can be inspected and no failed task silently disappears.
 - **`swfactory status`** prints pending, running, failed, and done tasks with their elapsed time, pull request link, or report path.
 
 ## Non-Functional Requirements
 
-- **Safety.** swfactory never commits to the base branch and never force-pushes. A task's edits exist only in its own worktree and branch.
-- **Credentials.** It uses the user's existing git, `gh`, and agent CLI authentication, and stores no secrets of its own.
+- **Safety.** swfactory never commits to the base branch and never force-pushes. A task's edits exist only in its own worktree and branch.- **Credentials.** It uses the user's existing git, `gh`, and agent CLI authentication, and stores no secrets of its own.
 - **Recoverability.** A run interrupted mid-task leaves nothing half-committed: the worktree is discarded and the task returns to pending. *(Unconfirmed — inferred, not discussed.)*
-- **Portability.** macOS and Linux, Node 20 or newer. *(Unconfirmed.*)
+- **Portability.** macOS and Linux, Node 20 or newer. *(Unconfirmed — inferred, not discussed.)*
 
 ## Technology
 
@@ -91,8 +91,8 @@ The smallest useful first build — each capability exists because a goal above 
 | Language / runtime | TypeScript on Node | Sits in the same ecosystem as the agent CLIs it shells out to; installs as `npx swfactory`. |
 | Isolation | `git worktree`, one per task | Cheap real isolation with no containers or daemons. |
 | Pull requests | `gh` CLI | Uses the user's existing authentication; no app registration or token handling. |
-| Configuration | `swfactory.toml` | Hand-editable, reviewable in a diff, and adequate for four settings. |
-| Agent integration | A command template, e.g. `claude -p {prompt}` | Vendor-neutral by construction: a new agent is a config line, not a code change. |
+| Configuration | `swfactory.toml` | Hand-editable, reviewable in a diff, and adequate for six settings. |
+| Agent integration | A command template, e.g. `claude -p {prompt_file}` | Vendor-neutral by construction: a new agent is a config line, not a code change. |
 | Concurrency default | 1, raised in config | *(Unconfirmed — inferred. Parallel agents can collide on ports and databases, so the safe default is serial.)* |
 
 ## Alternatives Considered

@@ -50,7 +50,7 @@ This module reports an exit code, an optional timeout or spawn failure, and the 
 
 | Observed | Result |
 | --- | --- |
-| exit 0, empty diff | `no-changes` — failed before verification, as its own reason |
+| exit 0, empty diff | `no-changes` — failed before verification, as its own reason; there is nothing to keep and nothing to verify |
 | exit 0, non-empty diff | `changed` — the run loop verifies it |
 | non-zero exit | `agent-failed` — even if the tree happens to pass |
 | timeout | `agent-failed (timed out)` — `SIGTERM`, 10 s grace, then `SIGKILL` to the process group |
@@ -64,7 +64,7 @@ The child's stdout and stderr are read line by line, written to `.swfactory/logs
 
 - The prefix is always present, even at concurrency 1, so a copied terminal transcript is still attributable to a task.
 - ANSI colour is stripped for the log and kept for the terminal.
-- The log is truncated fresh per attempt, and the fix turn appends with a `--- fix turn ---` separator, so one log holds the whole story of a task.
+- The log is truncated fresh per attempt, and the fix turn appends under a `--- fix turn ---` separator; verification appends to the same file under its own separator (see [swfactory-verify](../verify/SPEC.md)). One task, one log, whole story.
 - Streaming is best-effort and must never be able to stall a task: if the write to disk fails, the run warns once and continues.
 
 ## Testing

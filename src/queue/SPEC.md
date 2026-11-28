@@ -26,7 +26,7 @@ title: add dark mode
 status: running
 run: 2026-05-04T10:12:03Z/48121
 branch: factory/001-add-dark-mode
-pr: 142
+pr: https://github.com/acme/app/pull/142
 ---
 
 ## Goal
@@ -47,7 +47,7 @@ Settings gains a light/dark toggle, persisted per user.
 
 A leading `---` line, `key: value` lines, a closing `---` line. Flat, no nesting, no quoting, one line per value — parsed and written by this module, never by a YAML library. The format is deliberately poorer than YAML so that rewriting it can never reformat a file a person hand-edited.
 
-- **Known keys:** `title`, `status`, `run`, `branch`, `pr`.
+- **Known keys:** `title`, `status`, `run`, `branch`, `pr`. `pr` holds the pull request URL exactly as `gh` printed it — not a number, so `status` never has to reconstruct a repository URL it does not know.
 - **Unknown keys are preserved** verbatim and in place. A future field written by a newer swfactory survives a run by an older one.
 - **A file with no frontmatter is `pending`.** Writing a bare heading-and-body task file is valid; the first transition adds the block.
 - **Writes touch only the frontmatter.** The body is carried through byte for byte, the write is atomic (temp file in the same directory, then rename), and there is exactly one write per transition.
@@ -59,13 +59,13 @@ A leading `---` line, `key: value` lines, a closing `---` line. Flat, no nesting
 | `pending` | `running` | Claimed, before a worktree or an agent exists. Sets `run`. |
 | `running` | `running` | The single fix turn: `run` is replaced with a new token. |
 | `running` | `done` | Verification passed and the PR exists. Sets `branch` and `pr`, clears `run`. |
-| `running` | `failed` | Agent failed, fix turn failed, or publish failed. Clears `run`, keeps `branch` if pushed. |
+| `running` | `failed` | Agent failed, fix turn failed, or publish failed. Clears `run`; keeps `branch` when the attempt left commits on it or pushed it. |
 | `running` | `pending` | Release: interrupted run, `SIGINT`, or a stale claim recovered at the start of a run. Clears `run`. |
 | `failed` | `pending` | Only by explicit `swfactory run --retry <id>`. |
 
 `run` is the claim token, `<iso8601>/<pid>`. It is written before any other effect, so a crash always leaves evidence of which task was in flight. The status sweep at the start of a run treats a `running` task as stale when no process with that pid is alive, and releases it to `pending`; a live pid is left alone. Because the factory is local-only, pid is a sufficient liveness test and no heartbeat is needed.
 
-`failed` is a parking state, not a retry queue: `swfactory run` skips it, and only `--retry` brings one back.
+`failed` is a parking state, not a retry queue: `swfactory run` skips it, and only `--retry` brings one back. A retry also clears `branch` and `pr`: the next attempt gets its own branch name, and a stale `pr` would make `status` point at a superseded pull request.
 
 ## One process per repository
 
@@ -75,10 +75,12 @@ Claiming is atomic *because* this module holds `.swfactory/lock` (pid, created o
 
 Plain data, never file handles or paths to internals:
 
-- `list()` → every task, parsed, with id, title, status, branch, pr, and the refusal reason when invalid.
+- `list()` → every task, parsed: id, path, title, status, `run` token, branch, pr, the body, and the `## Goal` / `## Done when` / `## Verify` sections, plus the refusal reason when invalid.
 - `next()` → the next `pending` valid task in filename order.
 - `claim(id)`, `complete(id, {branch, pr})`, `fail(id, {branch})`, `release(id)`, `retry(id)`.
 - A refusal list, for the end-of-run summary.
+
+Callers never open a task file: the body and its sections travel in these records, which is how `worker` gets a prompt to write and `verify` gets its command without either module knowing the format.
 
 `list()` is also the whole implementation of `swfactory status`: rendering is the CLI's business, not the queue's.
 
