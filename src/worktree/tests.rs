@@ -380,3 +380,294 @@ fn the_queue_being_tracked_is_not_a_problem() {
 
     repository.repo().ensure_ignored().expect("repair");
 }
+
+fn created(repository: &Repository, id: &str) -> Created {
+    let base = repository.head();
+    repository
+        .repo()
+        .create(id, &base)
+        .unwrap_or_else(|error| panic!("create {id}: {error}"))
+}
+
+#[test]
+fn a_new_task_gets_the_first_attempt_branch_and_a_worktree_at_the_base() {
+    let repository = Repository::new("create");
+    let base = repository.head();
+
+    let attempt = repository.repo().create("PROJ-1", &base).expect("create");
+
+    assert_eq!(attempt.branch, "factory/PROJ-1");
+    assert_eq!(
+        attempt.path,
+        repository.repo.join(".swfactory/worktrees/PROJ-1")
+    );
+    assert!(!attempt.recovered);
+    assert_eq!(git(&attempt.path, &["rev-parse", "HEAD"]), base);
+    assert_eq!(
+        git(&attempt.path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "factory/PROJ-1"
+    );
+    assert_eq!(git(&attempt.path, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_local_branch_already_taken_moves_the_attempt_to_two() {
+    let repository = Repository::new("local-taken");
+    git(&repository.repo, &["branch", "factory/PROJ-1"]);
+
+    let attempt = created(&repository, "PROJ-1");
+
+    assert_eq!(attempt.branch, "factory/PROJ-1-2");
+}
+
+#[test]
+fn a_branch_only_the_remote_has_is_skipped_as_well() {
+    let repository = Repository::new("remote-taken");
+    git(&repository.repo, &["branch", "factory/PROJ-1"]);
+    git(
+        &repository.repo,
+        &["push", "--quiet", "origin", "factory/PROJ-1"],
+    );
+    git(
+        &repository.repo,
+        &["branch", "--delete", "--force", "factory/PROJ-1"],
+    );
+
+    let attempt = created(&repository, "PROJ-1");
+
+    assert_eq!(
+        attempt.branch, "factory/PROJ-1-2",
+        "the remote's branch still owns attempt one"
+    );
+}
+
+#[test]
+fn the_remote_is_asked_once_per_repository_not_once_per_task() {
+    let repository = Repository::new("one-listing");
+    let repo = repository.repo();
+    let base = repository.head();
+    repo.create("PROJ-1", &base).expect("first");
+    git(&repository.repo, &["remote", "remove", "origin"]);
+
+    repo.create("PROJ-2", &base)
+        .expect("a second create must not need the remote again");
+
+    assert_eq!(
+        git(
+            &repository.repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/factory"
+            ]
+        ),
+        "factory/PROJ-1\nfactory/PROJ-2"
+    );
+}
+
+#[test]
+fn a_worktree_a_killed_run_left_behind_is_repaired_and_reported() {
+    let repository = Repository::new("killed");
+    let repo = repository.repo();
+    let base = repository.head();
+    let first = repo.create("PROJ-1", &base).expect("first attempt");
+    fs::write(first.path.join("half.txt"), "unfinished\n").expect("half-written file");
+
+    // Nothing removes `first`: this is the state a SIGKILL leaves.
+    let second = repo.create("PROJ-1", &base).expect("retry");
+
+    assert!(second.recovered, "the retry must know it cleared a tree");
+    assert_eq!(second.branch, "factory/PROJ-1-2");
+    assert_eq!(second.path, first.path);
+    assert!(
+        !second.path.join("half.txt").exists(),
+        "the killed run's edits are gone"
+    );
+    assert_eq!(git(&second.path, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_directory_git_never_registered_is_repaired_too() {
+    let repository = Repository::new("orphan-dir");
+    let stale = repository.repo.join(".swfactory/worktrees/PROJ-9");
+    fs::create_dir_all(&stale).expect("stale tree");
+    fs::write(stale.join("junk.txt"), "junk\n").expect("junk");
+
+    let attempt = created(&repository, "PROJ-9");
+
+    assert!(attempt.recovered);
+    assert!(!stale.join("junk.txt").exists());
+}
+
+#[test]
+fn a_task_id_that_would_escape_the_worktree_directory_is_refused() {
+    let repository = Repository::new("bad-ids");
+    let repo = repository.repo();
+    let base = repository.head();
+
+    for id in ["", "..", ".hidden", "a/b", "a b"] {
+        let error = repo.create(id, &base).expect_err("refused");
+        assert!(
+            matches!(&error, Error::BadId(bad) if bad == id),
+            "{id:?} gave {error:?}"
+        );
+    }
+}
+
+#[test]
+fn cleanup_removes_the_worktree_and_its_branch() {
+    let repository = Repository::new("cleanup");
+    let repo = repository.repo();
+    let attempt = created(&repository, "PROJ-1");
+
+    repo.remove(&attempt.path, &attempt.branch, false)
+        .expect("cleanup");
+
+    assert!(!attempt.path.exists());
+    assert_eq!(
+        git(&repository.repo, &["branch", "--list", "factory/PROJ-1"]),
+        ""
+    );
+    assert_eq!(repository.worktrees().matches("worktree ").count(), 1);
+}
+
+#[test]
+fn cleanup_that_keeps_the_branch_leaves_the_working_copy_of_the_edits() {
+    let repository = Repository::new("keep-branch");
+    let repo = repository.repo();
+    let attempt = created(&repository, "PROJ-1");
+    fs::write(attempt.path.join("b.txt"), "wip\n").expect("write");
+    git(&attempt.path, &["add", "--all"]);
+    git(
+        &attempt.path,
+        &["commit", "--quiet", "-m", "wip: unfinished"],
+    );
+
+    repo.remove(&attempt.path, &attempt.branch, true)
+        .expect("cleanup");
+
+    assert!(!attempt.path.exists());
+    assert_eq!(
+        git(&repository.repo, &["branch", "--list", "factory/PROJ-1"]),
+        "factory/PROJ-1"
+    );
+}
+
+#[test]
+fn cleanup_twice_is_not_an_error() {
+    let repository = Repository::new("cleanup-twice");
+    let repo = repository.repo();
+    let attempt = created(&repository, "PROJ-1");
+
+    repo.remove(&attempt.path, &attempt.branch, false)
+        .expect("first cleanup");
+    repo.remove(&attempt.path, &attempt.branch, false)
+        .expect("second cleanup");
+}
+
+#[test]
+fn an_untouched_worktree_has_no_changes_and_an_edited_one_does() {
+    let repository = Repository::new("changes");
+    let repo = repository.repo();
+    let attempt = created(&repository, "PROJ-1");
+
+    assert!(!repo.has_changes(&attempt.path).expect("fresh"));
+
+    fs::write(attempt.path.join("a.txt"), "edited\n").expect("edit");
+
+    assert!(repo.has_changes(&attempt.path).expect("edited"));
+}
+
+#[test]
+fn pushing_the_branch_reaches_the_remote() {
+    let repository = Repository::new("push");
+    let repo = repository.repo();
+    let attempt = created(&repository, "PROJ-1");
+    fs::write(attempt.path.join("b.txt"), "work\n").expect("write");
+    git(&attempt.path, &["add", "--all"]);
+    git(&attempt.path, &["commit", "--quiet", "-m", "work"]);
+
+    repo.push(&attempt.branch).expect("push");
+
+    assert_eq!(
+        git(
+            &repository.remote,
+            &["rev-parse", "refs/heads/factory/PROJ-1"]
+        ),
+        git(&attempt.path, &["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn a_push_the_remote_refuses_is_returned_as_gits_words() {
+    let repository = Repository::new("push-refused");
+    let repo = repository.repo();
+    let attempt = created(&repository, "PROJ-1");
+    git(&repository.repo, &["remote", "remove", "origin"]);
+
+    let error = repo.push(&attempt.branch).expect_err("no remote");
+
+    assert!(matches!(&error, Error::Git { .. }), "{error:?}");
+    assert!(error.to_string().contains("origin"), "{error}");
+}
+
+#[test]
+fn two_creates_at_once_both_succeed() {
+    let repository = Repository::new("concurrent");
+    let base = repository.head();
+
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            let repo = Repo::new(&repository.repo);
+            repo.create("PROJ-1", &base)
+        });
+        let second = scope.spawn(|| {
+            let repo = Repo::new(&repository.repo);
+            repo.create("PROJ-2", &base)
+        });
+        for result in [
+            first.join().expect("thread"),
+            second.join().expect("thread"),
+        ] {
+            let attempt = result.unwrap_or_else(|error| panic!("create: {error}"));
+            assert!(attempt.path.join("a.txt").exists());
+        }
+    });
+
+    assert_eq!(repository.worktrees().matches("worktree ").count(), 3);
+}
+
+#[test]
+fn concurrent_creates_all_succeed_and_leave_the_repository_consistent() {
+    let repository = Repository::new("concurrent-many");
+    let base = repository.head();
+    let repo_path = repository.repo.clone();
+
+    std::thread::scope(|scope| {
+        for thread in 0..6u32 {
+            let repo_path = repo_path.clone();
+            let base = base.clone();
+            scope.spawn(move || {
+                for round in 0..4u32 {
+                    let repo = Repo::new(&repo_path);
+                    let attempt = repo
+                        .create(&format!("T{thread}R{round}"), &base)
+                        .unwrap_or_else(|error| panic!("create T{thread}R{round}: {error}"));
+                    assert_eq!(attempt.branch, format!("factory/T{thread}R{round}"));
+                    assert!(attempt.path.join("a.txt").exists());
+                }
+            });
+        }
+    });
+
+    assert_eq!(repository.worktrees().matches("worktree ").count(), 25);
+    let branches = git(
+        &repository.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/factory",
+        ],
+    );
+    assert_eq!(branches.lines().count(), 24, "{branches}");
+}
