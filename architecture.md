@@ -119,4 +119,4 @@ The prompt travels as a file rather than as an argument: task bodies are long, a
 
 `concurrency` defaults to 1. Parallel tasks are real but collide on ports, dev databases, and CPU, so opting in is the user's decision, not a default. The pool is a fixed set of in-flight tasks; a slot frees on completion, failure, or crash.
 
-`SIGINT` stops claiming, gives in-flight agents a short grace period, resets their tasks to `pending`, and removes their worktrees — the same end state as a crash plus the next run's sweep.
+`SIGINT` stops claiming and lets in-flight tasks finish — verified, committed, PR opened — while a second `SIGINT` aborts them: the agent's process group is killed, the task is released to `pending`, and its worktree is removed, which is the same end state as a crash plus the next run's sweep.

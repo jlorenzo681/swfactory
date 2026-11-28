@@ -40,7 +40,8 @@ Fresh names are not cosmetic: an earlier attempt's branch was pushed, a pull req
 | `ensureIgnored()` | Guarantees `.swfactory/worktrees/`, `reports/` and `logs/` are ignored, appending the missing lines to `.gitignore`. Called once per run, before `prepareBase`. |
 | `create(taskId, baseSha)` | `git worktree add .swfactory/worktrees/<task-id> -b factory/<task-id>-<attempt> <baseSha>`; returns the worktree path and branch. |
 | `commit(worktree, message)` | Stage everything in that worktree and commit. Returns the commit sha; the only commit path in the codebase. |
-| `remove(worktree, branch)` | `git worktree remove --force`, then delete the local branch if it was never pushed. |
+| `remove(worktree, {keepBranch})` | `git worktree remove --force`, then delete the local branch unless it was pushed or `keepBranch` is set (a failed task keeps its branch — its edits were never pushed and would otherwise be lost). |
+| `push(branch)` | `git push -u origin <branch>`. Never forced; a rejection is returned as-is. |
 | `hasChanges(worktree)` | `git status --porcelain` → boolean. The run's only view of "did the agent change anything", used to fail an empty task before verification. |
 | `pushedBranches()` | Local branches with an upstream, used to decide attempt numbers. |
 

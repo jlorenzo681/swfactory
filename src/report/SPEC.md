@@ -1,0 +1,64 @@
+---
+id: swfactory-report
+type: module-design
+title: report module
+status: active
+parent: swfactory-architecture
+---
+
+# report module
+
+Writes the one thing a failed run leaves behind. Because every worktree is removed, the report is not a summary of the failure — it is the failure's remaining evidence, and it has to stand on its own without the agent's transcript.
+
+## Boundary
+
+- **Allowed:** `node:fs`/`node:path`. It renders and writes; it runs nothing.
+- **Forbidden:** `git`, `gh`, the agent, task files, and every other module. Everything it prints arrives as a plain object: the task, the outcome, the branch, the verify command and its tail, the log path, and the diff stat and patch computed by the caller.
+- **Depends on:** nothing. It is a pure function from a result object to a markdown file, which is what makes it testable with a golden file.
+
+## Where it goes
+
+`.swfactory/reports/<task-id>.md`, gitignored, atomic write, overwritten on each attempt. The attempt's branch name is inside the report, so a rewritten report never pretends to describe a different attempt.
+
+It is also printed to the terminal at the moment of failure — the file is for later, the terminal is for now. The end-of-run summary lists report paths for every failed task (see `cli`).
+
+## What a report must answer
+
+The reader is you, ten minutes or ten hours later, in a bad mood. Every report answers these in order:
+
+1. **What happened** — outcome (`agent-failed`, `no-changes`, `verify-failed`, `publish-failed`), the task's duration, and one line of cause.
+2. **What the agent tried** — the last 50 non-empty lines of verification output (or the agent's, for `agent-failed`) and the log path for the rest.
+3. **Whether the work still exists** — the branch, whether it is kept locally or was pushed, and the exact command to look at it (`git diff main...factory/001-add-dark-mode`).
+4. **What is left to do** — one line, chosen by outcome, not generated prose: for `verify-failed`, "the tests fail on this branch; inspect, fix by hand, or rewrite the task"; for `publish-failed`, the exact `gh` command to finish.
+
+```markdown
+# 001-add-dark-mode — verify-failed
+
+Ran 12m41s. Verification failed after one fix turn.
+
+- worktree: removed
+- branch:   factory/001-add-dark-mode  (kept locally, never pushed)
+- inspect:  `git diff main...factory/001-add-dark-mode`
+- verify:   `bun test` — exit 1
+- log:      `.swfactory/logs/001-add-dark-mode.log`
+
+## Verification output (last 50 lines)
+
+## Diff
+
+    3 files changed, 84 insertions(+), 2 deletions(-)
+```
+
+## The diff
+
+The patch is included — up to 300 lines, then a truncation notice naming the branch. This is the one place where "the branch still exists" earns its keep: the report carries the stat always and the patch for small changes, and the branch carries the rest. A report that silently omits an 800-line diff would be worse than one that says it did.
+
+## Rules
+
+- **Reports are never committed.** They live in the gitignored `.swfactory/` and contain a transcript that may include file contents and environment strings. The header says so, and `ensureIgnored` guarantees the directory cannot be accidentally staged.
+- **No editorialising.** Sections are filled from the result object or omitted; the module never summarises an agent's reasoning, because it cannot read it (architecture invariant 5).
+- **A report is always written for a failed task**, including when the failure was a crash or a `SIGINT` abort — in the abort case the outcome is `interrupted` and the branch is kept like any other.
+
+## Testing
+
+Golden-file tests per outcome, plus: a 400-line diff truncating with the right notice, an empty diff rendering no Diff section, the inspect command matching the branch that was kept, and the printed terminal form being the same content as the file rather than a second rendering path.
