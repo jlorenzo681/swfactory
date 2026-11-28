@@ -1,0 +1,87 @@
+---
+id: swfactory-queue
+type: module-design
+title: queue module
+status: active
+parent: swfactory-architecture
+---
+
+# queue module
+
+Owns the backlog: reading task files, deciding what is runnable and in what order, and performing every status transition. It is the only module that writes a task file, which is what lets `swfactory status` and a running `swfactory run` never disagree.
+
+## Boundary
+
+- **Allowed:** `node:fs`, `node:path`, `node:os` — files on disk are the whole domain. A lockfile.
+- **Forbidden:** `child_process`, git, `gh`, and every other module. The queue does not know a worktree, an agent, or a pull request exists; it knows names, statuses, and a branch/PR string it was handed.
+- **Direction:** called by the run loop and by `status`. It calls nothing upward, and takes its directory and configuration as parameters rather than reading them.
+
+## The task file
+
+One markdown file per task in `.swfactory/tasks/`, flat (subdirectories are not searched), `*.md` only. The task id is the filename without the extension, so it is also the branch suffix.
+
+```markdown
+---
+title: add dark mode
+status: running
+run: 2026-05-04T10:12:03Z/48121
+branch: factory/001-add-dark-mode
+pr: 142
+---
+
+## Goal
+
+Settings gains a light/dark toggle, persisted per user.
+
+## Done when
+
+- the toggle renders in settings
+- the choice survives a reload
+```
+
+- `## Goal` and `## Done when` are required. A task missing either is **refused**: it is named in a warning, skipped for this run, and the rest of the queue keeps draining. The run's exit code is non-zero — refused tasks are always visible, never silently dropped.
+- `## Verify` is optional and overrides the configured command for this task (see [swfactory architecture](../../architecture.md)).
+- Ordering is filename order, lexicographically. Zero-prefixed names are the queue order; reordering the backlog is renaming a file. There is no priority field and no timestamp ordering, so the order a reader sees in a directory listing is the order it runs in.
+
+## Frontmatter
+
+A leading `---` line, `key: value` lines, a closing `---` line. Flat, no nesting, no quoting, one line per value — parsed and written by this module, never by a YAML library. The format is deliberately poorer than YAML so that rewriting it can never reformat a file a person hand-edited.
+
+- **Known keys:** `title`, `status`, `run`, `branch`, `pr`.
+- **Unknown keys are preserved** verbatim and in place. A future field written by a newer swfactory survives a run by an older one.
+- **A file with no frontmatter is `pending`.** Writing a bare heading-and-body task file is valid; the first transition adds the block.
+- **Writes touch only the frontmatter.** The body is carried through byte for byte, the write is atomic (temp file in the same directory, then rename), and there is exactly one write per transition.
+
+## Transitions
+
+| From | To | When |
+| --- | --- | --- |
+| `pending` | `running` | Claimed, before a worktree or an agent exists. Sets `run`. |
+| `running` | `running` | The single fix turn: `run` is replaced with a new token. |
+| `running` | `done` | Verification passed and the PR exists. Sets `branch` and `pr`, clears `run`. |
+| `running` | `failed` | Agent failed, fix turn failed, or publish failed. Clears `run`, keeps `branch` if pushed. |
+| `running` | `pending` | Release: interrupted run, `SIGINT`, or a stale claim recovered at the start of a run. Clears `run`. |
+| `failed` | `pending` | Only by explicit `swfactory run --retry <id>`. |
+
+`run` is the claim token, `<iso8601>/<pid>`. It is written before any other effect, so a crash always leaves evidence of which task was in flight. The status sweep at the start of a run treats a `running` task as stale when no process with that pid is alive, and releases it to `pending`; a live pid is left alone. Because the factory is local-only, pid is a sufficient liveness test and no heartbeat is needed.
+
+`failed` is a parking state, not a retry queue: `swfactory run` skips it, and only `--retry` brings one back.
+
+## One process per repository
+
+Claiming is atomic *because* this module holds `.swfactory/lock` (pid, created on run start, removed on exit) and refuses to start when a live pid already holds it. A stale lock — dead pid — is reclaimed with a warning. This is what makes "a task can never start twice" true across two terminals, and it is the queue's job rather than the run loop's, since the queue is the module that could be corrupted by a second writer.
+
+## What callers get back
+
+Plain data, never file handles or paths to internals:
+
+- `list()` → every task, parsed, with id, title, status, branch, pr, and the refusal reason when invalid.
+- `next()` → the next `pending` valid task in filename order.
+- `claim(id)`, `complete(id, {branch, pr})`, `fail(id, {branch})`, `release(id)`, `retry(id)`.
+- A refusal list, for the end-of-run summary.
+
+`list()` is also the whole implementation of `swfactory status`: rendering is the CLI's business, not the queue's.
+
+## Testing
+
+The module is pure over a temp directory: transitions are assertions on file content, including body-preservation, unknown-key survival, atomicity under a simulated crash, lock contention, and stale-pid release. No git, no agent, no network — anything that needs those belongs to another module's tests.
