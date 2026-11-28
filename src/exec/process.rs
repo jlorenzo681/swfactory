@@ -1,65 +1,37 @@
-//! The process half: build the shell line, put the agent in a session of its
-//! own, read its output as it arrives, and end the turn at an exit, a timeout or
-//! an abort.
+//! The process half: put the command in a session of its own, read its output as
+//! it arrives, and end it at an exit, a timeout or an abort.
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{Cancel, Outcome};
+use super::{Cancel, Invocation, Outcome};
 
 /// How often the child is asked whether it has exited. Also the worst-case lag
 /// between a timeout, an abort and the kill that answers it.
 const POLL: Duration = Duration::from_millis(50);
 
-/// How long a killed agent gets to exit on `SIGTERM` before `SIGKILL`.
+/// How long a killed command gets to exit on `SIGTERM` before `SIGKILL`.
 const GRACE: Duration = Duration::from_secs(10);
 
-/// One agent invocation.
-pub(super) struct Turn<'a> {
-    /// The command template with its placeholders already substituted.
-    pub script: &'a str,
-    pub worktree: &'a Path,
-    pub task: &'a str,
-    pub branch: &'a str,
-    pub timeout: Duration,
-    pub cancel: &'a Cancel,
-    /// Called once per output line, with no prefix and no newline.
-    pub on_line: &'a (dyn Fn(&str) + Sync),
-}
-
-/// Replaces the two placeholders with shell-quoted absolute paths. The template
-/// is the user's own line and is never escaped; what goes into it always is, so
-/// a worktree path with a space or a quote stays one argument.
-pub(super) fn substitute(template: &str, prompt: &Path, worktree: &Path) -> String {
-    template
-        .replace("{prompt_file}", &quote(prompt))
-        .replace("{worktree}", &quote(worktree))
-}
-
-fn quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
-}
-
-pub(super) fn turn(turn: &Turn) -> Outcome {
+pub(super) fn run(invocation: &Invocation<'_>, on_line: &(dyn Fn(&str) + Sync)) -> Outcome {
     let mut command = Command::new("sh");
     command
         .arg("-c")
-        .arg(turn.script)
-        .current_dir(turn.worktree)
-        .env("SWFACTORY_TASK", turn.task)
-        .env("SWFACTORY_WORKTREE", turn.worktree)
-        .env("SWFACTORY_BRANCH", turn.branch)
+        .arg(invocation.script)
+        .current_dir(invocation.worktree)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
+    for (name, value) in invocation.env {
+        command.env(name, value);
+    }
     // SAFETY: both calls are async-signal-safe and touch only this child, which
-    // no other thread can see yet. `setsid` makes the agent a session leader, so
-    // its pid is also its process group and one kill reaches everything it
+    // no other thread can see yet. `setsid` makes the command a session leader,
+    // so its pid is also its process group and one kill reaches everything it
     // starts; `dup2` gives stderr the stdout pipe, so both streams reach us in
-    // the order the agent wrote them.
+    // the order they were written.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() == -1 {
@@ -76,25 +48,26 @@ pub(super) fn turn(turn: &Turn) -> Outcome {
         Ok(child) => child,
         Err(error) => {
             return Outcome::SpawnFailed(format!(
-                "could not run the agent command `{}`: {error}",
-                turn.script
+                "could not run {} `{}`: {error}",
+                invocation.what, invocation.script
             ));
         }
     };
     let pipe = child.stdout.take().expect("stdout is piped");
+    let what = invocation.what;
 
     std::thread::scope(|scope| {
-        scope.spawn(move || stream(pipe, turn.on_line));
-        let outcome = wait(&mut child, turn.timeout, turn.cancel);
-        // Whatever the agent left running shares its process group and may still
-        // hold the output pipe open; the reader thread waits for an EOF that
-        // only this kill can bring.
+        scope.spawn(move || stream(pipe, on_line, what));
+        let outcome = wait(&mut child, invocation.timeout, invocation.cancel, what);
+        // Whatever the command left running shares its process group and may
+        // still hold the output pipe open; the reader thread waits for an EOF
+        // that only this kill can bring.
         kill_group(child.id(), libc::SIGKILL);
         outcome
     })
 }
 
-fn stream(mut pipe: impl Read, on_line: &(dyn Fn(&str) + Sync)) {
+fn stream(mut pipe: impl Read, on_line: &(dyn Fn(&str) + Sync), what: &str) {
     let mut buffer = Vec::new();
     let mut byte = [0u8; 4096];
     loop {
@@ -110,7 +83,7 @@ fn stream(mut pipe: impl Read, on_line: &(dyn Fn(&str) + Sync)) {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => {
                 on_line(&format!(
-                    "swfactory: could not read the agent's output: {error}"
+                    "swfactory: could not read the output of {what}: {error}"
                 ));
                 break;
             }
@@ -121,22 +94,22 @@ fn stream(mut pipe: impl Read, on_line: &(dyn Fn(&str) + Sync)) {
     }
 }
 
-/// Agents print arbitrary bytes, so a line is decoded leniently rather than
-/// dropped for not being UTF-8.
+/// Anything can print arbitrary bytes, so a line is decoded leniently rather
+/// than dropped for not being UTF-8.
 fn decode(line: &[u8]) -> String {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     String::from_utf8_lossy(line).into_owned()
 }
 
-fn wait(child: &mut Child, timeout: Duration, cancel: &Cancel) -> Outcome {
+fn wait(child: &mut Child, timeout: Duration, cancel: &Cancel, what: &str) -> Outcome {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Outcome::Exited(exit_code(status)),
             Ok(None) => {}
             Err(error) => {
-                return Outcome::SpawnFailed(format!("could not wait for the agent: {error}"));
+                return Outcome::SpawnFailed(format!("could not wait for {what}: {error}"));
             }
         }
         if cancel.cancelled() || Instant::now() >= deadline {
@@ -153,7 +126,7 @@ fn wait(child: &mut Child, timeout: Duration, cancel: &Cancel) -> Outcome {
 }
 
 /// `SIGTERM`, a grace period, then `SIGKILL`. The grace is the point: a second
-/// `SIGINT` is meant to stop the agent, not to cut its last write in half.
+/// `SIGINT` is meant to stop the command, not to cut its last write in half.
 fn end(child: &mut Child) {
     kill_group(child.id(), libc::SIGTERM);
     let deadline = Instant::now() + GRACE;

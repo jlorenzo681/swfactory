@@ -2,28 +2,28 @@
 //! observed from outside: how the process ended, the tail of its output, and the
 //! log it wrote. It never reads the agent's prose for meaning, so a new agent is
 //! a configuration line rather than a code change.
+//!
+//! Running the process is [swfactory-exec](../exec/SPEC.md)'s job, shared with
+//! verification. What is left here is the part that is only true of an agent:
+//! the words it is addressed with, and the shell line that reaches it.
 
-mod agent;
-mod ansi;
-mod log;
 pub mod prompt;
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
+
+use crate::exec;
 
 /// Where a task's prompt is written, relative to the repository root. Outside
 /// the worktree on purpose: a prompt inside it would appear in the task's own
 /// diff.
 pub const PROMPTS: &str = ".swfactory/prompts";
 
-/// Where a task's transcript is written, relative to the repository root. One
-/// file per task, shared by both agent turns and by verification.
-pub const LOGS: &str = ".swfactory/logs";
-
-/// How many lines of output the fix turn and the failure report are shown.
-pub const TAIL_LINES: usize = 50;
+/// The separator the fix turn appends its output under, so one task stays one
+/// log.
+const FIX_SEPARATOR: &str = "--- fix turn ---";
 
 /// Everything the caller knows and the module needs. Facts only: the words the
 /// agent is addressed with belong to this module.
@@ -51,7 +51,7 @@ pub struct Fix {
     pub command: String,
     pub failure: Failure,
     /// Its output, already cut by the caller; the prompt cuts it again at
-    /// [`TAIL_LINES`] so a caller that forgot cannot flood the prompt.
+    /// [`exec::TAIL_LINES`] so a caller that forgot cannot flood the prompt.
     pub tail: String,
 }
 
@@ -69,62 +69,6 @@ impl Failure {
             Failure::TimedOut => "was killed when it ran out of time".to_owned(),
         }
     }
-}
-
-/// How an agent turn ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome {
-    Exited(i32),
-    /// Killed at the configured timeout.
-    TimedOut,
-    /// Killed because the run was interrupted with a second `SIGINT`.
-    Aborted,
-    /// The command template could not be started at all.
-    SpawnFailed(String),
-}
-
-impl Outcome {
-    /// Whether the agent claims to have done the job. Says nothing about the
-    /// tree: whether anything changed is the worktree module's question.
-    pub fn succeeded(&self) -> bool {
-        matches!(self, Outcome::Exited(0))
-    }
-}
-
-/// What one agent turn produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Run {
-    pub outcome: Outcome,
-    /// The last [`TAIL_LINES`] lines of output, ANSI-stripped.
-    pub tail: String,
-    pub log: PathBuf,
-}
-
-/// The run's "stop now" flag, set by the interrupt handler. Polled while the
-/// agent runs, so the module registers no signal handler of its own.
-#[derive(Debug, Clone, Default)]
-pub struct Cancel(std::sync::Arc<std::sync::atomic::AtomicBool>);
-
-impl Cancel {
-    pub fn new() -> Cancel {
-        Cancel::default()
-    }
-
-    pub fn cancel(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    pub fn cancelled(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-/// The last `max` lines of `text`, with no trailing newline. Shared by the tail
-/// this module captures and the one a caller hands to the fix turn.
-pub fn tail_lines(text: &str, max: usize) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(max);
-    lines[start..].join("\n")
 }
 
 #[derive(Debug)]
@@ -157,57 +101,53 @@ impl std::error::Error for Error {}
 /// Writes the prompt, spawns the configured command in the worktree, streams its
 /// output line by line to `sink` prefixed with the task id, and returns how the
 /// turn ended. Whether the tree changed is not this module's question.
-pub fn run(request: &Request, cancel: &Cancel, sink: &(dyn Fn(&str) + Sync)) -> Result<Run, Error> {
+pub fn run(
+    request: &Request,
+    cancel: &exec::Cancel,
+    sink: &(dyn Fn(&str) + Sync),
+) -> Result<exec::Finished, Error> {
     let prompt = prompt::write(request)?;
-    let script = agent::substitute(request.command, &prompt, request.worktree);
-    let prefix = format!("[{}] ", request.task_id);
-    let transcript = Mutex::new(log::Transcript::open(
-        request.root,
-        request.task_id,
-        request.fix.is_some(),
-    ));
-
-    let on_line = |raw: &str| {
-        let line = ansi::strip(raw);
-        let warning = {
-            let mut transcript = transcript
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            transcript.push(&line)
-        };
-        if let Some(warning) = warning {
-            sink(&format!("{prefix}{warning}"));
-        }
-        sink(&format!("{prefix}{line}"));
+    let script = substitute(request.command, &prompt, request.worktree);
+    let env = [
+        ("SWFACTORY_TASK", OsStr::new(request.task_id)),
+        ("SWFACTORY_WORKTREE", request.worktree.as_os_str()),
+        ("SWFACTORY_BRANCH", OsStr::new(request.branch)),
+    ];
+    let section = match request.fix {
+        Some(_) => exec::Section::After(FIX_SEPARATOR),
+        None => exec::Section::First,
     };
+    Ok(exec::run(
+        &exec::Invocation {
+            root: request.root,
+            task_id: request.task_id,
+            worktree: request.worktree,
+            script: &script,
+            what: "the agent command",
+            env: &env,
+            timeout: Duration::from_secs(60 * u64::from(request.timeout_minutes)),
+            section,
+            cancel,
+        },
+        sink,
+    ))
+}
 
-    let outcome = agent::turn(&agent::Turn {
-        script: &script,
-        worktree: request.worktree,
-        task: request.task_id,
-        branch: request.branch,
-        timeout: Duration::from_secs(60 * u64::from(request.timeout_minutes)),
-        cancel,
-        on_line: &on_line,
-    });
+/// Replaces the two placeholders with shell-quoted absolute paths. The template
+/// is the user's own line and is never escaped; what goes into it always is, so
+/// a worktree path with a space or a quote stays one argument.
+fn substitute(template: &str, prompt: &Path, worktree: &Path) -> String {
+    template
+        .replace("{prompt_file}", &quote(prompt))
+        .replace("{worktree}", &quote(worktree))
+}
 
-    let tail = transcript
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .tail();
-    Ok(Run {
-        outcome,
-        tail,
-        log: log_path(request.root, request.task_id),
-    })
+fn quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
 }
 
 pub fn prompt_path(root: &Path, task_id: &str) -> PathBuf {
     root.join(PROMPTS).join(format!("{task_id}.md"))
-}
-
-pub fn log_path(root: &Path, task_id: &str) -> PathBuf {
-    root.join(LOGS).join(format!("{task_id}.log"))
 }
 
 #[cfg(test)]

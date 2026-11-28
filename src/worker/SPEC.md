@@ -10,15 +10,17 @@ parent: swfactory-architecture
 
 Runs one coding agent, once, over one worktree, and reports only what can be observed from outside: an exit code, a transcript, and whether the tree changed. It is the module that makes swfactory vendor-neutral, and it stays vendor-neutral by refusing to understand any agent.
 
+Running the process is not this module's work: [swfactory-exec](../exec/SPEC.md) holds the session, the merged stream, the timeout and the task log, shared with verification. What is left here is the part that is only true of an agent — the words it is addressed with, and the shell line that reaches it.
+
 ## Boundary
 
-- **Allowed:** `std::process::Command` and `libc` for process groups, `std::fs`/`std::path` for the prompt file and the log. No `signal-hook`: this module registers no signal handler — it polls a cancel flag the run loop owns, so a running agent is stopped by a boolean rather than by a second handler.
-- **Forbidden:** parsing the agent's output for meaning, `git`, task files, and every other module. In: command template, the task's facts (id, title, body, verify command, branch), worktree path, timeout, cancel flag, and on the fix turn the previous failure. Out: how the process ended, the tail of its output, log path. Whether the tree changed is deliberately **not** this module's question — the run loop asks the worktree module, which is where all git lives.
+- **Allowed:** `std::fs`/`std::path` for the prompt file. No `std::process::Command`, no `libc`: this module never spawns or signals anything itself.
+- **Forbidden:** parsing the agent's output for meaning, `git`, task files, and every other module but `exec`. In: command template, the task's facts (id, title, body, verify command, branch), worktree path, timeout, cancel flag, and on the fix turn the previous failure. Out: how the process ended, the tail of its output, log path. Whether the tree changed is deliberately **not** this module's question — the run loop asks the worktree module, which is where all git lives.
 - **It never interprets.** No retries inside, no "looks like it gave up" heuristics, no summarising. One invocation, one result — which is exactly what keeps a new agent a configuration line.
 
 ## The invocation
 
-The configured command is a shell template, spawned with `sh -c` **in the task's worktree**:
+The configured command is a shell template, run with `sh -c` **in the task's worktree**:
 
 ```toml
 [worker]
@@ -28,13 +30,10 @@ timeout_minutes = 30
 
 - `{prompt_file}` — absolute path to the generated prompt (see below).
 - `{worktree}` — absolute path to the worktree; also the working directory of the child.
-- The template is user-authored, so it is never shell-escaped; the substitutions are. A path containing spaces or quotes must not become a shell injection, and a prompt file whose path is quoted is the adapter author's only footgun left.
+- The template is user-authored, so it is never shell-escaped; the substitutions are, so a path containing spaces or quotes stays one argument instead of becoming a shell injection. A prompt file whose path is quoted is the adapter author's only footgun left.
+- The command inherits the environment with `SWFACTORY_TASK`, `SWFACTORY_WORKTREE` and `SWFACTORY_BRANCH` set, so an adapter script can branch on the task without parsing the prompt. Nothing is stripped and nothing is injected beyond that: the agent uses the user's own credentials, which is the whole security story (architecture, *Credentials*).
 
-The child inherits the environment, with `SWFACTORY_TASK`, `SWFACTORY_WORKTREE`, `SWFACTORY_BRANCH` set, so an adapter script can branch on the task without parsing the prompt. Nothing is stripped and nothing is injected beyond that: the agent uses the user's own credentials, which is the whole security story (architecture, *Credentials*).
-
-It runs with stdin on `/dev/null` — an agent CLI that decides to take its prompt from stdin would otherwise wait for a terminal until the timeout — and in **a session of its own** (`setsid`), so its pid is also its process group and one signal reaches everything it starts. When the agent exits, anything still in that group is killed: a dev server or a watcher it left behind would otherwise hold the output pipe open and outlive the task. A grandchild that calls `setsid` itself escapes that kill — the one way a turn can still hang on a pipe nobody will close, and not worth a timeout on the reader in a tool this size.
-
-`timeout_minutes` bounds **one invocation**, so a task that needs a fix turn can take twice that: the configuration names a timeout for an agent run, and the fix turn is a full run.
+`timeout_minutes` bounds **one invocation**, so a task that needs a fix turn can take twice that: the configuration names a timeout for an agent run, and the fix turn is a full run. How the timeout is enforced — `setsid`, the process group, `SIGTERM` before `SIGKILL` — is `exec`'s, and is written down once, there.
 
 ## The prompt
 
@@ -46,11 +45,11 @@ Composed here, not by the caller: the run loop hands over facts, and the module 
 4. **"Do not commit, do not push, do not open a pull request"** — swfactory does that, after it has seen the tree (architecture invariant 2),
 5. a statement of the task's diff being the deliverable, so a chat-only answer is visibly not the job.
 
-For the fix turn the same file is rewritten with the failure appended: the command that ran, its exit code, the last ~50 lines of its output, and a note that the work so far is in the worktree. The task is restated rather than only the error, because an agent that misread the goal is otherwise handed no chance to correct it. There is no session resumption: a fresh invocation is the only form every CLI supports.
+For the fix turn the same file is rewritten with the failure appended: the command that ran, its exit code, the last 50 lines of its output (cut by `exec::tail_lines`, the same rule as the tail the run loop reports), and a note that the work so far is in the worktree. The task is restated rather than only the error, because an agent that misread the goal is otherwise handed no chance to correct it. There is no session resumption: a fresh invocation is the only form every CLI supports.
 
 ## Outcome
 
-`run(request, cancel, sink)` → `Run { outcome, tail, log }`: `outcome` is `Exited(code)`, `TimedOut`, `Aborted` or `SpawnFailed(message)`, `tail` is the last 50 lines of the turn, and `log` is where the transcript went. `sink` receives every line already prefixed `[<task-id>]`, so the module decides the prefix and the run loop only prints; it is a closure rather than a stream because the reading happens on its own thread.
+`run(request, cancel, sink)` → `exec::Finished { outcome, tail, log }`: `outcome` is `Exited(code)`, `TimedOut`, `Aborted` or `SpawnFailed(message)`, `tail` is the last 50 lines of the turn, and `log` is where the transcript went — all of it `exec`'s vocabulary rather than a second copy of it. `sink` receives every line already prefixed `[<task-id>]`; it is a closure rather than a stream because the reading happens on another thread.
 
 This module reports an exit code, an optional timeout or spawn failure, and the log path. The rows below show how the run loop composes those with the worktree module's view of the tree (`hasChanges`), which is the only place the diff is inspected.
 
@@ -67,22 +66,16 @@ A bad template or a missing agent binary is *not* a spawn error: the shell start
 
 The empty-diff check is not a formality: an agent that answers in prose leaves a tree identical to the base, verification trivially passes, and the factory would open an empty pull request. That case is a failure here so it can never reach `publish`.
 
-## Streaming and logs
+## The log
 
-The child's stderr is pointed at its stdout before it runs, so both streams arrive as **one** sequence, in the order they were written — the module cannot say which stream a line came from, and nothing needs to. Two readers would interleave at a mutex and put the log in a different order from the terminal. Each line goes to the log at `.swfactory/logs/<task-id>.log` and to the sink, and a line longer than any buffer still arrives whole, as does a last line with no newline.
-
-- The prefix is always present, even at concurrency 1, so a copied terminal transcript is still attributable to a task.
-- Escape sequences are stripped before either sink: an agent running a colouring tool would otherwise fill the log with `ESC[31m` that no editor or diff can use.
-- The log is truncated fresh per attempt, and the fix turn appends under a `--- fix turn ---` separator; verification appends to the same file under its own separator (see [swfactory-verify](../verify/SPEC.md)). One task, one log, whole story.
-- Streaming is best-effort and must never be able to stall a task: if the write to disk fails, the run warns once and continues.
-- Bytes that are not UTF-8 are decoded leniently. Ending the transcript at the first stray byte would cut off exactly the compiler and progress-bar output a person needs.
+The fix turn's output appends to the same file the first turn wrote, under a `--- fix turn ---` separator; verification appends to it too, under its own (see [swfactory-verify](../verify/SPEC.md)). One task, one log, whole story. The file, its truncation, its appending and its best-effort failure are `exec`'s mechanics; the separator is this module's word, because which section a turn is, is a fact about agents.
 
 ## Testing
 
 A fake agent — a shell script written into a temp repository by the tests — covers everything here, which is the point of the contract: no real agent CLI is involved.
 
-- **Invocation:** the worktree as the working directory, the three `SWFACTORY_*` variables, a prompt file whose path holds a space and a quote arriving as one argument, a zero exit, exit 7, death by signal reported as 128 + the signal, a missing binary surfacing as the shell's exit 127 with its own message.
-- **Streams:** stdout and stderr in the written order in one stream, a final line with no newline, colour codes stripped from both sinks, non-UTF-8 bytes survived.
-- **Ending:** a timeout on a child that exits on `SIGTERM`; a group that ignores `SIGTERM` reaching `SIGKILL` after the grace period; a cancel flag set from another thread aborting a running agent; a leftover background child not holding the turn open.
-- **Recording:** one log per task, the tail as the last 50 lines of a chatty agent, a second turn appended under `--- fix turn ---`, and a log that cannot be written warning once while the turn carries on.
-- **Prompt:** the five required sections present, the body verbatim even when it has a `## Verify` of its own, and the fix turn naming the command, its code and the last lines of its output.
+- **Invocation:** the worktree as the working directory, the three `SWFACTORY_*` variables, and a prompt file whose path holds a space and a quote arriving as one argument.
+- **Prompt:** the five required sections present, the body verbatim even when it has a `## Verify` of its own, the fix turn naming the command, its code and the last lines of its output, and a fix tail cut to 50 lines.
+- **Recording:** the fix turn appending to the same log under `--- fix turn ---`.
+
+How the process ends — exit codes, signals, timeouts, the kill sequence, escape stripping — is tested in `exec`'s own suite rather than twice.

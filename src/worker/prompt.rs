@@ -6,9 +6,11 @@
 
 use std::path::PathBuf;
 
-use super::{Error, Fix, Request, TAIL_LINES, prompt_path, tail_lines};
+use crate::exec::{TAIL_LINES, tail_lines};
 
-/// Renders the prompt and writes it to [`prompt_path`](super::prompt_path),
+use super::{Error, Fix, Request, prompt_path};
+
+/// Renders the prompt and writes it to [`prompt_path`],
 /// creating `.swfactory/prompts/` if this is the run's first prompt.
 pub fn write(request: &Request) -> Result<PathBuf, Error> {
     let path = prompt_path(request.root, request.task_id);

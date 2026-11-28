@@ -81,13 +81,14 @@ Single crate, one binary. Each module is a directory `src/<name>/` holding a `mo
 | `config` | Reading, validating and rendering `swfactory.toml` | — |
 | `queue` | Task file discovery, parsing, validation, ordering, and every status transition | — |
 | `worktree` | `git worktree` lifecycle, branch naming, cleanup, the git mutex, and the repository root | — |
-| `worker` | Prompt file assembly, spawning the agent command, timeout, log capture | — |
-| `verify` | Running the effective verification command in a worktree | — |
+| `exec` | The process harness both children run through: a session of its own, one merged output stream, the timeout, the kill sequence, and the task's log | — |
+| `worker` | Prompt file assembly, the command template, and what a turn's outcome means | `exec` |
+| `verify` | Running the effective verification command in a worktree, and its log section | `exec` |
 | `publish` | Commit, push, `gh pr create` | worktree |
 | `report` | Failure reports | — |
 | `plane` | Mirroring a Plane project into the queue and back onto the board; the JSON reader and the HTML-to-markdown projection | `config`, `queue` |
 
-`config` is parsed once by `cli` and passed down as a plain value; no module reads files for configuration. `plane` is the one module that is deliberately not on the run path: `cli` calls it for the two `plane` subcommands and nothing calls it during a drain. `worktree` and `publish` share git; nothing else has edges into another leaf. The run loop lives in `cli` and is the only module that knows the whole sequence — it is deliberately the one place to read to understand a run.
+`config` is parsed once by `cli` and passed down as a plain value; no module reads files for configuration. `plane` is the one module that is deliberately not on the run path: `cli` calls it for the two `plane` subcommands and nothing calls it during a drain. `worktree` and `publish` share git, `worker` and `verify` share `exec`, and nothing else has edges into another leaf. `exec` exists precisely because of that sharing: the agent and the verification command are the same problem — a process of unknown length that can hang, spray output and leave children behind — so there is one copy of the kill path and one writer of a task's log instead of two that drift. The run loop lives in `cli` and is the only module that knows the whole sequence — it is deliberately the one place to read to understand a run.
 
 This tree, a run's pipeline and a task's lifecycle are drawn in [`docs/`](docs/README.md). The diagrams are orientation aids; this file and the module specs are the record.
 
