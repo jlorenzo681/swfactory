@@ -1,6 +1,6 @@
 # The spec graph
 
-Eleven documents, five rounds of review behind them. The tree is real — `parent` frontmatter — and the dashed edges are the dependency layer, which lives in the architecture's module table rather than in each leaf, so they are drawn from there.
+Twelve documents, five rounds of review behind them. The tree is real — `parent` frontmatter — and the dashed edges are the dependency layer, which lives in the architecture's module table rather than in each leaf, so they are drawn from there.
 
 Solid edge = `parent`. Dashed edge = depends-on. Read the [architecture](../architecture.md) for what each module owns; the [`docs/run-pipeline.md`](run-pipeline.md) picture is what those modules do in sequence.
 
@@ -17,6 +17,7 @@ flowchart TD
   config["swfactory-config"]:::mod
   queue["swfactory-queue"]:::mod
   worktree["swfactory-worktree"]:::mod
+  exec["swfactory-exec"]:::mod
   worker["swfactory-worker"]:::mod
   verify["swfactory-verify"]:::mod
   publish["swfactory-publish"]:::mod
@@ -28,6 +29,7 @@ flowchart TD
   arch --> config
   arch --> queue
   arch --> worktree
+  arch --> exec
   arch --> worker
   arch --> verify
   arch --> publish
@@ -43,8 +45,10 @@ flowchart TD
   cli -. depends-on .-> report
   cli -. depends-on .-> plane
   publish -. depends-on .-> worktree
+  worker -. depends-on .-> exec
+  verify -. depends-on .-> exec
   plane -. depends-on .-> config
   plane -. depends-on .-> queue
 ```
 
-Two modules have no upstream edges — `config` and `queue` — which is why they are the first thing to build. `publish → worktree` is the only edge between modules on the run path; `plane` is deliberately off it, depending only on `config` and `queue`, which is what makes "`run` never talks to the board" a property of the graph rather than a promise. `cli` has wide edges because it is the single place the sequence lives.
+Three modules have no upstream edges — `config`, `queue` and `exec` — which is why they are the first thing to build. `publish → worktree` is the only edge from a module that writes to git; `worker → exec` and `verify → exec` both point at the one harness that runs a child process, so a stop costs one kill path instead of two. `plane` is deliberately off the run path, depending only on `config` and `queue`, which is what makes "`run` never talks to the board" a property of the graph rather than a promise. `cli` has wide edges because it is the single place the sequence lives.

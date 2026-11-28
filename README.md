@@ -18,7 +18,7 @@ This is an early build. The foundations are in; the thing you would actually run
 | --- | --- |
 | **Works today** | `swfactory plane pull` / `plane push` — mirror a Plane project's Todo group into the task queue, and move the board to match what happened |
 | **Refuses politely** | `swfactory init`, `run`, `status` print `not implemented yet` and exit 2 |
-| **Built under them** | `config`, `queue`, `worktree`, `worker`, `plane` — each with its spec and its tests — 162 tests passing |
+| **Built under them** | `config`, `queue`, `worktree`, `exec`, `worker`, `verify`, `plane` — each with its spec and its tests — 173 tests passing |
 
 There is no release yet: no binaries, no `cargo install`, nothing to download. Everything below describes the
 design the code is being built against, not a product you can use this afternoon.
@@ -116,8 +116,9 @@ The design lives in the repository as a spec graph, and the specs — not this R
 - [goal-and-requirements.md](goal-and-requirements.md) — what it is for, who it is for, what it refuses to be.
 - [architecture.md](architecture.md) — topology, invariants, the module graph, on-disk layout, the worker contract.
 - Module specs, beside the code they describe: [`cli`](src/cli/SPEC.md) · [`config`](src/config/SPEC.md) ·
-  [`queue`](src/queue/SPEC.md) · [`worktree`](src/worktree/SPEC.md) · [`worker`](src/worker/SPEC.md) ·
-  [`verify`](src/verify/SPEC.md) · [`publish`](src/publish/SPEC.md) · [`report`](src/report/SPEC.md) ·
+  [`queue`](src/queue/SPEC.md) · [`worktree`](src/worktree/SPEC.md) · [`exec`](src/exec/SPEC.md) ·
+  [`worker`](src/worker/SPEC.md) · [`verify`](src/verify/SPEC.md) · [`publish`](src/publish/SPEC.md) ·
+  [`report`](src/report/SPEC.md) ·
   [`plane`](src/plane/SPEC.md)
 - [docs/](docs/README.md) — three diagrams: the spec graph, a run's pipeline, and one task's lifecycle.
 

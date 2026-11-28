@@ -27,7 +27,7 @@ It is also printed to the terminal at the moment of failure — the file is for 
 The reader is you, ten minutes or ten hours later, in a bad mood. Every report answers these in order:
 
 1. **What happened** — outcome (`agent-failed`, `no-changes`, `verify-failed`, `publish-failed`), the task's duration, and one line of cause.
-2. **What the agent tried** — the last 50 non-empty lines of verification output (or the agent's, for `agent-failed`) and the log path for the rest.
+2. **What the agent tried** — the last 50 lines of verification output (or the agent's, for `agent-failed`), blanks kept as the log keeps them, and the log path for the rest.
 3. **Whether the work still exists** — the branch, whether it is kept locally (with its `wip:` commit) or was pushed, and the exact command to look at it (`git diff <base_branch>...factory/001-add-dark-mode`, with the run's real base branch substituted in, not a hardcoded `main`). When the attempt committed nothing there is no branch: the line says `none (nothing to keep)` and the inspect command is dropped rather than pointing at a branch that does not exist.
 4. **What is left to do** — one line, chosen by outcome, not generated prose: for `verify-failed`, "the tests fail on this branch; inspect, fix by hand, or rewrite the task"; for `publish-failed`, the exact `gh` command to finish.
 
