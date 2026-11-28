@@ -35,7 +35,7 @@ timeout_minutes = 30
 | --- | --- | --- |
 | `base_branch` | string | non-empty, a bare branch name (`main`, never `origin/main` — the remote is `origin` and is not a setting), no leading `-` |
 | `concurrency` | integer | ≥ 1; no upper cap, because the safe ceiling depends on the machine and picking one would be a number invented here |
-| `verify` | string | non-empty; run verbatim as a shell script (see [swfactory-verify](../verify/SPEC.md)) |
+| `verify` | string | non-empty; whitespace alone is not a command; run verbatim as a shell script (see [swfactory-verify](../verify/SPEC.md)) |
 | `verify_timeout_minutes` | integer | ≥ 1 |
 | `worker.command` | string | non-empty, and must contain `{prompt_file}` or `{worktree}` — a template with neither runs the same command for every task, and the agent would never learn what to do |
 | `worker.timeout_minutes` | integer | ≥ 1 |
@@ -56,23 +56,20 @@ swfactory.toml: missing required key "base_branch"
 
 One run of one command should surface a whole hand-edit, not one line of it.
 
+A suggestion is offered only when it is close: within one edit for a short name, two for a longer one. A bare name also matches a nested key's last segment, which is how a `command` written at the top level points at `worker.command` rather than being merely unknown — while a key with no near neighbour (`colour`) gets no guess at all, because a wrong "did you mean" costs more than none.
+
 A missing file is its own message and its own fix: "no swfactory.toml — run `swfactory init`".
 
 ## What callers get back
 
-A frozen plain object, camelCased at this boundary so no other module carries the file's naming:
-
-```ts
-{ baseBranch, concurrency, verify, verifyTimeoutMinutes,
-  worker: { command, timeoutMinutes } }
-```
+A plain struct, and the file's names already match the ones Rust wants, so nothing is renamed at this boundary: `Config { base_branch, concurrency, verify, verify_timeout_minutes, worker: Worker { command, timeout_minutes } }`. It is handed out by value and never mutated, so a run's configuration cannot change under it.
 
 `cli` loads it once at the start of a run and passes it down as a value; no module reads a configuration file, which is what keeps `worktree`, `worker` and `verify` testable without one.
 
 ## Failure surface
 
-Every failure is one outcome — exit 2, before anything is claimed: invalid TOML, unknown key, wrong type, missing key, missing file. `load()` throws a single error carrying the collected messages, so `cli` prints them and exits; there is no partial configuration and no degraded run.
+Every failure is one outcome — exit 2, before anything is claimed: invalid TOML, unknown key, wrong type, missing key, missing file. `load()` returns a single error carrying the collected messages, so `cli` prints them and exits; there is no partial configuration and no degraded run.
 
 ## Testing
 
-Table-driven over inline TOML strings: each rule above passing and failing, the collected-message error showing all three problems from one file, the unknown-key suggestion for each of the six keys, a wrong-type message naming expected and actual, `render()` output re-loading to the same object, and a `render()` of a not-detected value producing the commented placeholder that `load()` then rejects.
+Table-driven over inline TOML strings: each rule above passing and failing, both spellings of the worker table (`[worker]` and `worker = { … }`), the collected-message error showing every problem from one file in source order followed by the missing keys, the unknown-key suggestion for each of the six keys and the absence of one for an unrelated key, a wrong-type message naming expected and actual, `render()` output re-loading to the same object, and a `render()` of a not-detected value producing the commented placeholder that `load()` then rejects.

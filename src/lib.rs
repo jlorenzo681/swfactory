@@ -3,3 +3,4 @@
 //! module's contract live beside this code as `SPEC.md` files.
 
 pub mod cli;
+pub mod config;
