@@ -41,6 +41,7 @@ Fresh names are not cosmetic: an earlier attempt's branch was pushed, a pull req
 | `create(taskId, baseSha)` | `git worktree add .swfactory/worktrees/<task-id> -b factory/<task-id>-<attempt> <baseSha>`; returns the worktree path and branch. |
 | `commit(worktree, message)` | Stage everything in that worktree and commit. Returns the commit sha; the only commit path in the codebase. |
 | `remove(worktree, branch)` | `git worktree remove --force`, then delete the local branch if it was never pushed. |
+| `hasChanges(worktree)` | `git status --porcelain` → boolean. The run's only view of "did the agent change anything", used to fail an empty task before verification. |
 | `pushedBranches()` | Local branches with an upstream, used to decide attempt numbers. |
 
 Worktrees live under `.swfactory/worktrees/<task-id>` and are removed on every exit path — success, failure, interruption. Nothing keeps a failed worktree: the report carries the diff and the output, so a half-built tree would add disk and a cleanup state without adding evidence.
