@@ -69,7 +69,7 @@ Priya has four small tasks: a dark-mode toggle, a 500 on upload, a rename in the
 
 The smallest useful first build — each capability exists because a goal above fails without it.
 
-- **`swfactory init`** writes `.swfactory/` and `swfactory.toml` holding the worker command, the test command, the concurrency limit, and the base branch.
+- **`swfactory init`** writes `.swfactory/` and `swfactory.toml` holding the worker command, the test command, the concurrency limit, the base branch, and the timeouts.
 - **Task files** are markdown under `.swfactory/tasks/`, one per task, and must contain a `## Goal` and a `## Done when` section. A task missing either is refused with a message naming what is absent.
 - **`swfactory run`** drains the pending queue, up to the configured concurrency, and gives each task its own worktree and branch.
 - **The worker contract** is prompt in, code out: the task file and the repository go to the configured agent command, and the edits it makes in the worktree are the result.

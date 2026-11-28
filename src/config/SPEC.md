@@ -1,0 +1,78 @@
+---
+id: swfactory-config
+type: module-design
+title: config module
+status: active
+parent: swfactory-architecture
+---
+
+# config module
+
+Owns `swfactory.toml`: reading it, validating it, and rendering it. One file format, one owner — the same arrangement `queue` has with task files, and for the same reason: a reader and a writer in two places drift until a file one of them wrote is invalid to the other.
+
+## Boundary
+
+- **Allowed:** `node:fs`/`node:path`, and the TOML parser (the project's only runtime dependency).
+- **Forbidden:** `git`, `gh`, the agent, task files, and every other module. It never inspects the repository to fill in a value: what the file says is what the run gets. `swfactory init` asks `worktree`/`cli` for the detected values and hands them to `render()`.
+- **Read-only at run time.** `load()` reads and validates; nothing in a run writes the file. `render()` exists for `init` and is called by nothing else.
+
+## The file
+
+One file, `swfactory.toml`, at the repository root. No parent-directory search, no `~/.config`, no environment-variable overrides: a run is fully described by the repository it runs in, so a clone reproduces the same behaviour.
+
+```toml
+base_branch            = "main"
+concurrency            = 2
+verify                 = "bun test"
+verify_timeout_minutes = 10
+
+[worker]
+command         = "claude -p {prompt_file}"
+timeout_minutes = 30
+```
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `base_branch` | string | non-empty, no leading `-` |
+| `concurrency` | integer | ≥ 1; no upper cap, because the safe ceiling depends on the machine and picking one would be a number invented here |
+| `verify` | string | non-empty; run verbatim as a shell script (see [swfactory-verify](../verify/SPEC.md)) |
+| `verify_timeout_minutes` | integer | ≥ 1 |
+| `worker.command` | string | non-empty, and must contain `{prompt_file}` or `{worktree}` — a template with neither runs the same command for every task, and the agent would never learn what to do |
+| `worker.timeout_minutes` | integer | ≥ 1 |
+
+**All six are required.** There are no defaults: a missing `base_branch` guessed as `main` is wrong in every repo on `master`, and a guessed `concurrency` is a number nobody chose. `swfactory init` writes all six, detecting `base_branch` from `origin/HEAD` and `verify` from the project's own files; where it cannot detect one it writes a commented placeholder, which makes the file invalid on purpose so the first `run` says exactly which line to fill in.
+
+## Strictness
+
+An unknown key is an **error**, not a warning — including a misspelling (`concurency`), an unknown table (`[workerr]`), and a known key in the wrong place (`command` at the top level). Silently ignoring the first means discovering the wrong concurrency long after the run that used it.
+
+Every validation error is collected and reported at once, each with the file, the line, the key, and what was expected:
+
+```
+swfactory.toml: line 3: unknown key "concurency" (did you mean "concurrency"?)
+swfactory.toml: line 7: worker.timeout_minutes must be an integer, got string
+swfactory.toml: missing required key "base_branch"
+```
+
+One run of one command should surface a whole hand-edit, not one line of it.
+
+A missing file is its own message and its own fix: "no swfactory.toml — run `swfactory init`".
+
+## What callers get back
+
+A frozen plain object, camelCased at this boundary so no other module carries the file's naming:
+
+```ts
+{ baseBranch, concurrency, verify, verifyTimeoutMinutes,
+  worker: { command, timeoutMinutes } }
+```
+
+`cli` loads it once at the start of a run and passes it down as a value; no module reads a configuration file, which is what keeps `worktree`, `worker` and `verify` testable without one.
+
+## Failure surface
+
+Every failure is one outcome — exit 2, before anything is claimed: invalid TOML, unknown key, wrong type, missing key, missing file. `load()` throws a single error carrying the collected messages, so `cli` prints them and exits; there is no partial configuration and no degraded run.
+
+## Testing
+
+Table-driven over inline TOML strings: each rule above passing and failing, the collected-message error showing all three problems from one file, the unknown-key suggestion for each of the six keys, a wrong-type message naming expected and actual, `render()` output re-loading to the same object, and a `render()` of a not-detected value producing the commented placeholder that `load()` then rejects.

@@ -71,7 +71,7 @@ Single npm package; each module is a directory with its own `SPEC.md` as it land
 | Module | Owns | Depends on |
 | --- | --- | --- |
 | `cli` | Argument surface (`init`, `run`, `status`), exit codes, signal handling | everything below |
-| `config` | Reading and validating `swfactory.toml` | — |
+| `config` | Reading, validating and rendering `swfactory.toml` | — |
 | `queue` | Task file discovery, parsing, validation, ordering, and every status transition | — |
 | `worktree` | `git worktree` lifecycle, branch naming, cleanup, the git mutex | — |
 | `worker` | Prompt file assembly, spawning the agent command, timeout, log capture | — |

@@ -36,6 +36,7 @@ Fresh names are not cosmetic: an earlier attempt's branch was pushed, a pull req
 
 | Call | Effect |
 | --- | --- |
+| `defaultBranch()` | `git symbolic-ref --short refs/remotes/origin/HEAD`, falling back to the current branch, then to `main`; used by `init` to write `base_branch`. A read only — this module still never resolves a base for a run. |
 | `prepareBase(remote, baseBranch)` | Fetch and resolve; returns the pinned sha. Called once per run. |
 | `ensureIgnored()` | Guarantees the `.swfactory/` paths are ignored, appending the missing block to `.gitignore`. Called once per run, before `prepareBase`. |
 | `create(taskId, baseSha)` | `git worktree add .swfactory/worktrees/<task-id> -b factory/<task-id>-<attempt> <baseSha>`; returns the worktree path and branch. |

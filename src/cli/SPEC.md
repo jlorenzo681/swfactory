@@ -28,7 +28,9 @@ That is the whole surface. Anything not listed is not a hidden flag: a new comma
 
 ## `init`
 
-Never overwrites: an existing `swfactory.toml` makes it stop with a message and exit 1. Otherwise it writes `swfactory.toml` (commented worker block, `concurrency = 1`), creates `.swfactory/tasks/`, and appends the `.swfactory/` ignore block through `worktree.ensureIgnored()`. It never starts a run, so the exit codes below apply to it only as far as 0 and 1.
+Never overwrites: an existing `swfactory.toml` makes it stop with a message and exit 1. Otherwise it writes the file through `config.render()`, creates `.swfactory/tasks/`, and appends the `.swfactory/` ignore block through `worktree.ensureIgnored()`.
+
+Every key is written explicitly, because the config has no defaults: `base_branch` from `worktree.defaultBranch()`, `concurrency = 1` (a decision, not a detection — parallel agents collide on ports and databases), and the two timeouts at 10 and 30. The worker command is written **commented out**: `init` cannot know which agent you have, and every valid config requires one, so the first `run` refuses and names the line to uncomment. It never starts a run, so the exit codes below apply to it only as far as 0 and 1.
 
 The verify command is detected from the project's own files, first match wins: `package.json` script `test`, `bun.lockb`/`bun.lock` → `bun test`, `Cargo.toml` → `cargo test`, `go.mod` → `go test ./...`, `pyproject.toml` → `pytest`. Nothing found writes the setting as a commented placeholder, and the first `run` then refuses with the line to fill in — a wrong guess that silently runs nothing is worse than an obvious hole.
 
