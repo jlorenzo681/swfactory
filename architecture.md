@@ -81,6 +81,8 @@ Single npm package. Each module is a directory `src/<name>/` holding an `index.t
 
 `config` is parsed once by `cli` and passed down as a plain value; no module reads files for configuration. `worktree` and `publish` share git; nothing else has edges into another leaf. The run loop lives in `cli` and is the only module that knows the whole sequence — it is deliberately the one place to read to understand a run.
 
+This tree, a run's pipeline and a task's lifecycle are drawn in [`docs/`](docs/README.md). The diagrams are orientation aids; this file and the module specs are the record.
+
 ## Directories
 
 Every path below is relative to the repository's git toplevel (`git rev-parse --show-toplevel`), so where you happen to run the command does not change what it acts on.
