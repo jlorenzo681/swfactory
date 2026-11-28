@@ -41,6 +41,7 @@ Settings gains a light/dark toggle, persisted per user.
 
 - `## Goal` and `## Done when` are required. A task missing either is **refused**: it is named in a warning, skipped for this run, and the rest of the queue keeps draining. The run's exit code is non-zero — refused tasks are always visible, never silently dropped.
 - `## Verify` is optional and overrides the configured command for this task (see [swfactory architecture](../../architecture.md)).
+- **Known status values** are `pending`, `running`, `done`, `failed`. Any other value — `blocked`, a typo, a status from a newer version — is a **refusal**, like a missing section: never claimed, named in the warning, non-zero exit. Silently reading it as `pending` would start an agent on a task someone deliberately parked, which is the one mistake a status field exists to prevent.
 - Ordering is filename order, lexicographically. Zero-prefixed names are the queue order; reordering the backlog is renaming a file. There is no priority field and no timestamp ordering, so the order a reader sees in a directory listing is the order it runs in.
 
 ## Frontmatter
@@ -77,7 +78,7 @@ The lock covers processes; `claimNext()`'s mutex covers the tasks inside one. Co
 
 Plain data, never file handles or paths to internals:
 
-- `list()` → every task, parsed: id, path, title, status, `run` token, branch, pr, the body, and the `## Goal` / `## Done when` / `## Verify` sections, plus the refusal reason when invalid.
+- `list()` → every task, parsed: id, path, title, status, `run` token, branch, pr, the body, and the `## Goal` / `## Done when` / `## Verify` sections, plus the refusal reason when invalid. `title` is resolved here — frontmatter `title`, else the body's first `#` heading, else the task id — so the commit subject, the report heading and the terminal line never disagree and no caller re-implements the fallback.
 - `claimNext()` → **atomically** finds the next `pending` valid task in filename order and marks it `running`, returning it; `null` when the queue is empty. Atomic because concurrency is over tasks: two slots calling it at once must never receive the same task, so the search and the write happen under one in-process mutex. A separate `next()` + `claim()` pair would be exactly that race, so there is no such pair.
 - `complete(id, {branch, pr})`, `fail(id, {branch})`, `release(id)`, `retry(id)`.
 - A refusal list, for the end-of-run summary.
@@ -88,4 +89,4 @@ Callers never open a task file: the body and its sections travel in these record
 
 ## Testing
 
-The module is pure over a temp directory: transitions are assertions on file content, including body-preservation, unknown-key survival, atomicity under a simulated crash, lock contention, stale-pid release, and — for concurrency — many `claimNext()` calls in flight returning distinct tasks, never the same one twice, and never a task that a refusal excluded.
+The module is pure over a temp directory: transitions are assertions on file content, including body-preservation, unknown-key survival, unknown-status refusal, atomicity under a simulated crash, lock contention, stale-pid release, and — for concurrency — many `claimNext()` calls in flight returning distinct tasks, never the same one twice, and never a task that a refusal excluded.

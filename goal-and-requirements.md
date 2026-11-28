@@ -96,6 +96,8 @@ The smallest useful first build — each capability exists because a goal above 
 | Agent integration | A command template, e.g. `claude -p {prompt_file}` | Vendor-neutral by construction: a new agent is a config line, not a code change. |
 | Concurrency default | 1, raised in config | Parallel agents can collide on ports and databases, so the default is serial and opting in is the user's decision. |
 
+| Tests | `node:test`, no dev dependencies | The suite is plain functions over temp directories; a runner would be the only thing between this repo and zero dependencies beyond the TOML parser. |
+
 ## Alternatives Considered
 
 Reviewed while writing this doc; each solves part of the same problem with a larger surface.

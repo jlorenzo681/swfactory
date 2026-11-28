@@ -33,7 +33,7 @@ timeout_minutes = 30
 
 | Key | Type | Rule |
 | --- | --- | --- |
-| `base_branch` | string | non-empty, no leading `-` |
+| `base_branch` | string | non-empty, a bare branch name (`main`, never `origin/main` — the remote is `origin` and is not a setting), no leading `-` |
 | `concurrency` | integer | ≥ 1; no upper cap, because the safe ceiling depends on the machine and picking one would be a number invented here |
 | `verify` | string | non-empty; run verbatim as a shell script (see [swfactory-verify](../verify/SPEC.md)) |
 | `verify_timeout_minutes` | integer | ≥ 1 |

@@ -72,6 +72,8 @@ A second `SIGINT` aborts the in-flight tasks, except the one step it cannot safe
 
 ## Terminal
 
+Two streams, one rule: **stdout carries the answer, stderr carries the noise.** Task output, progress, warnings and refusals go to stderr; `status` output and the end-of-run summary go to stdout. So `swfactory status | grep done` works without a flag, and `swfactory run > out.txt` captures the result while the agent's transcript stays on screen.
+
 - Task output arrives pre-prefixed from `worker` as `[<task-id>] …`; the loop adds only its own status lines and never interleaves a partial line.
 - `status` prints one line per task: id, status, and then whichever of the three applies — the elapsed time for `running` (from the claim token's timestamp, the only clock the factory has), the PR link for `done`, the report path for `failed`.
 - The summary is one block: counts (`done`, `failed`, refused), a line per pull request, and a path per failure report. The refusal list names the file and what was missing.
@@ -90,4 +92,4 @@ A second `SIGINT` aborts the in-flight tasks, except the one step it cannot safe
 
 ## Testing
 
-End to end against a temporary repository with a fake agent, which is the only way to test the order that matters: config error before lock, lock before retry, retry before fetch, fetch before claim, sweep before claim, a run from a subdirectory acting on the repository root, `--once` stopping after one task, a failing task not stopping the drain, a failed attempt leaving a `wip:` commit on a kept branch, cleanup on every pipeline exit, first-`SIGINT` letting a task finish, second-`SIGINT` releasing it, and each exit code above.
+End to end against a temporary repository with a fake agent, which is the only way to test the order that matters: config error before lock, lock before retry, retry before fetch, fetch before claim, sweep before claim, a run from a subdirectory acting on the repository root, `--once` stopping after one task, a failing task not stopping the drain, a failed attempt leaving a `wip:` commit on a kept branch, cleanup on every pipeline exit, stdout holding only the summary, first-`SIGINT` letting a task finish, second-`SIGINT` releasing it, and each exit code above. Run with `node --test`.

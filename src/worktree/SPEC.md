@@ -20,11 +20,13 @@ Owns every `git` command the factory runs: resolving the base commit, creating a
 
 Once per run, before any task starts:
 
-1. `git fetch <remote> <base_branch>`.
-2. Resolve `origin/<base_branch>` (the configured remote, `origin` by default) to a sha.
+1. `git fetch origin <base_branch>`.
+2. Resolve `origin/<base_branch>` to a sha.
 3. That sha is pinned for the run and every task branches from it.
 
 One base per run, not per task, so a run's PRs never disagree about where they started and a mid-run fetch can't move the ground under a queue. A fetch that fails — no network, no such remote, no such branch — aborts the run before any task is claimed, with the git error verbatim. Proceeding on a stale local base is the failure this design exists to prevent, so it is never the fallback.
+
+The remote is always `origin` and is not a config key. `base_branch` is a bare branch name (`main`, never `origin/main`) because that same value goes to `gh pr create --base`; a second setting to keep in step with the first would only ever be a way to get them out of step.
 
 ## Branch names
 
@@ -38,7 +40,7 @@ Fresh names are not cosmetic: an earlier attempt's branch was pushed, a pull req
 | --- | --- |
 | `repoRoot()` | `git rev-parse --show-toplevel`. The anchor for every path in a run — `.swfactory/`, `swfactory.toml`, `.gitignore` — so running `swfactory status` in a subdirectory acts on the whole repository. Outside a git worktree this is the run's first and cheapest failure. |
 | `defaultBranch()` | `git symbolic-ref --short refs/remotes/origin/HEAD`, falling back to the current branch, then to `main`; used by `init` to write `base_branch`. A read only — this module still never resolves a base for a run. |
-| `prepareBase(remote, baseBranch)` | Fetch and resolve; returns the pinned sha. Called once per run. |
+| `prepareBase(baseBranch)` | Fetch and resolve; returns the pinned sha. Called once per run. |
 | `ensureIgnored()` | Guarantees the `.swfactory/` paths are ignored, appending the missing block to `.gitignore`. Called once per run, before `prepareBase`. |
 | `create(taskId, baseSha)` | `git worktree add .swfactory/worktrees/<task-id> -b factory/<task-id>-<attempt> <baseSha>`; returns the worktree path and branch. |
 | `commit(worktree, message)` | Stage everything in that worktree and commit. Returns the commit sha; the only commit path in the codebase, used both for a verified task's commit and for the `wip:` commit that parks a failure. |
