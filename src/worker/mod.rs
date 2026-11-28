@@ -3,10 +3,14 @@
 //! log it wrote. It never reads the agent's prose for meaning, so a new agent is
 //! a configuration line rather than a code change.
 
+mod agent;
 pub mod prompt;
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
 
 /// Where a task's prompt is written, relative to the repository root. Outside
 /// the worktree on purpose: a prompt inside it would appear in the task's own
@@ -146,6 +150,51 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Runs one agent turn over one worktree.
+///
+/// Writes the prompt, spawns the configured command in the worktree, streams its
+/// output line by line to `sink` prefixed with the task id, and returns how the
+/// turn ended. Whether the tree changed is not this module's question.
+pub fn run(request: &Request, cancel: &Cancel, sink: &(dyn Fn(&str) + Sync)) -> Result<Run, Error> {
+    let prompt = prompt::write(request)?;
+    let script = agent::substitute(request.command, &prompt, request.worktree);
+    let prefix = format!("[{}] ", request.task_id);
+    let ring: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+    let on_line = |line: &str| {
+        {
+            let mut ring = ring.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if ring.len() == TAIL_LINES {
+                ring.pop_front();
+            }
+            ring.push_back(line.to_owned());
+        }
+        sink(&format!("{prefix}{line}"));
+    };
+
+    let outcome = agent::turn(&agent::Turn {
+        script: &script,
+        worktree: request.worktree,
+        task: request.task_id,
+        branch: request.branch,
+        timeout: Duration::from_secs(60 * u64::from(request.timeout_minutes)),
+        cancel,
+        on_line: &on_line,
+    });
+
+    let tail = ring
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .into_iter()
+        .collect::<Vec<String>>()
+        .join("\n");
+    Ok(Run {
+        outcome,
+        tail,
+        log: log_path(request.root, request.task_id),
+    })
+}
 
 pub fn prompt_path(root: &Path, task_id: &str) -> PathBuf {
     root.join(PROMPTS).join(format!("{task_id}.md"))
