@@ -24,10 +24,12 @@ const KNOWN: [(&str, Field); 5] = [
     ("pr", Field::Pr),
 ];
 
-/// The sections a task body must have, and the one it may have.
-const GOAL: &str = "## Goal";
-const DONE_WHEN: &str = "## Done when";
-const VERIFY: &str = "## Verify";
+/// The sections a task body must have, and the one it may have. Public because
+/// a source adapter writes bodies too, and two spellings of `## Done when`
+/// would drift apart the moment one of them changed.
+pub const GOAL: &str = "## Goal";
+pub const DONE_WHEN: &str = "## Done when";
+pub const VERIFY: &str = "## Verify";
 
 /// What the status field says. `Unknown` is a real value here rather than an
 /// error: the record reports what the file says, and the refusal explains why
@@ -164,6 +166,16 @@ pub enum Error {
     /// lock file when it can be read, so the message can name the process.
     AlreadyRunning(Option<u32>),
     UnknownTask(String),
+    /// A task with this id is already in the queue. Creating is never an
+    /// overwrite; that is what `replace` is for.
+    Exists(String),
+    /// The id would not survive being a file name and a branch suffix.
+    BadId(String),
+    /// The body would produce a refused task, so nothing was written.
+    Refused {
+        id: String,
+        message: String,
+    },
     WrongState {
         id: String,
         want: Status,
@@ -180,6 +192,14 @@ impl fmt::Display for Error {
             }
             Self::AlreadyRunning(None) => f.write_str("already running"),
             Self::UnknownTask(id) => write!(f, "no task \"{id}\""),
+            Self::Exists(id) => write!(f, "task \"{id}\" already exists"),
+            Self::BadId(id) => write!(
+                f,
+                "task id \"{id}\" may only contain letters, digits, '.', '_' and '-', and must not start with '.'"
+            ),
+            Self::Refused { id, message } => {
+                write!(f, "task \"{id}\" cannot be created: {message}")
+            }
             Self::WrongState { id, want, got } => {
                 write!(f, "task \"{id}\" is {got}, expected {want}")
             }
@@ -293,6 +313,105 @@ impl Queue {
         tasks_dir(&self.root)
     }
 
+    /// Where a task's file would live, refusing an id that cannot be one: the id
+    /// is a file name and a branch suffix at once, so a `/` in it would write
+    /// outside the queue.
+    fn path_for(&self, id: &str) -> Result<PathBuf, Error> {
+        let usable = !id.is_empty()
+            && !id.starts_with('.')
+            && id
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character));
+        if !usable {
+            return Err(Error::BadId(id.to_owned()));
+        }
+        Ok(self.tasks().join(format!("{id}.md")))
+    }
+
+    /// Writes a new task, from a source adapter or from a person. It refuses an
+    /// id that is already there, and it refuses a body that would come back as
+    /// a refused task — in both cases writing nothing at all.
+    pub fn create(&self, id: &str, title: &str, body: &str) -> Result<Task, Error> {
+        let _guard = self.guard.lock().expect("queue mutex");
+        let path = self.path_for(id)?;
+        if path.is_file() {
+            return Err(Error::Exists(id.to_owned()));
+        }
+        // A queue that has never held a task has no directory yet.
+        std::fs::create_dir_all(self.tasks())?;
+        let fresh = Task {
+            id: id.to_owned(),
+            path: path.clone(),
+            title: title.to_owned(),
+            status: Status::Pending,
+            run: None,
+            branch: None,
+            pr: None,
+            body: body.to_owned(),
+            goal: None,
+            done_when: None,
+            verify: None,
+            refusals: Vec::new(),
+        };
+        // An empty frontmatter block, so the fields written are the ones a
+        // hand-written file gets: a title and a status.
+        let text = Front {
+            entries: Vec::new(),
+            body: body.to_owned(),
+        }
+        .render(
+            &fresh,
+            &Changes {
+                title: Some(title)
+                    .filter(|title| !title.is_empty())
+                    .map(str::to_owned),
+                ..Changes::default()
+            },
+        );
+
+        let task = parse_task(&path, &text);
+        if !task.is_valid() {
+            return Err(Error::Refused {
+                id: id.to_owned(),
+                message: task.refusal_message(),
+            });
+        }
+        write_atomic(&path, &text)?;
+        Ok(task)
+    }
+
+    /// Rewrites an existing task's title and body, keeping the state a run left
+    /// on it: re-importing a finished task does not re-open it.
+    pub fn replace(&self, id: &str, title: &str, body: &str) -> Result<Task, Error> {
+        let _guard = self.guard.lock().expect("queue mutex");
+        let task = self.task(id)?;
+        let text = std::fs::read_to_string(&task.path)?;
+        let front = Front::parse(&text);
+        let updated = Front {
+            entries: front.entries,
+            body: body.to_owned(),
+        }
+        .render(
+            &task,
+            &Changes {
+                title: Some(title)
+                    .filter(|title| !title.is_empty())
+                    .map(str::to_owned),
+                ..Changes::default()
+            },
+        );
+
+        let replaced = parse_task(&task.path, &updated);
+        if !replaced.is_valid() {
+            return Err(Error::Refused {
+                id: id.to_owned(),
+                message: replaced.refusal_message(),
+            });
+        }
+        write_atomic(&task.path, &updated)?;
+        Ok(replaced)
+    }
+
     /// Finds the next `pending` task in filename order and marks it running,
     /// as one operation: a separate "find" and "claim" would be the race this
     /// exists to prevent.
@@ -327,6 +446,7 @@ impl Queue {
                 run: Some(None),
                 branch: Some(Some(branch.to_owned())),
                 pr: Some(Some(pr.to_owned())),
+                ..Changes::default()
             },
         )
     }
@@ -376,6 +496,7 @@ impl Queue {
                 run: Some(None),
                 branch: Some(None),
                 pr: Some(None),
+                ..Changes::default()
             },
         )
     }
@@ -423,7 +544,7 @@ impl Queue {
     }
 
     fn task(&self, id: &str) -> Result<Task, Error> {
-        let path = self.tasks().join(format!("{id}.md"));
+        let path = self.path_for(id)?;
         if !path.is_file() {
             return Err(Error::UnknownTask(id.to_owned()));
         }
@@ -434,21 +555,36 @@ impl Queue {
         let text = std::fs::read_to_string(&task.path)?;
         let front = Front::parse(&text);
         let updated = front.render(task, changes);
-
-        // The temp file cannot end in `.md`, so a crash between write and
-        // rename leaves something `list()` will never mistake for a task.
-        let temp = task.path.with_extension("md.tmp");
-        std::fs::write(&temp, &updated)?;
-        std::fs::rename(&temp, &task.path)?;
-
+        write_atomic(&task.path, &updated)?;
         read_task(&task.path)
     }
+}
+
+/// Whether an id can be a file name and a branch suffix at once. Public because a
+/// source adapter sends the same id back over a URL, and two rules for one
+/// identifier would drift.
+pub fn is_usable_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character))
+}
+
+/// The temp file cannot end in `.md`, so a crash between write and rename
+/// leaves something `list()` will never mistake for a task.
+fn write_atomic(path: &Path, text: &str) -> Result<(), Error> {
+    let temp = path.with_extension("md.tmp");
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, path)?;
+    Ok(())
 }
 
 /// The fields one transition changes. `None` leaves a field alone; `Some(None)`
 /// clears it.
 #[derive(Debug, Default)]
 struct Changes {
+    title: Option<String>,
     status: Option<Status>,
     run: Option<Option<String>>,
     branch: Option<Option<String>>,
@@ -611,7 +747,7 @@ impl Front {
 
 fn wanted(field: Field, task: &Task, changes: &Changes, current: Option<&str>) -> Option<String> {
     match field {
-        Field::Title => current.map(str::to_owned),
+        Field::Title => changes.title.clone().or_else(|| current.map(str::to_owned)),
         Field::Status => Some(
             changes
                 .status
@@ -711,12 +847,15 @@ fn parse_task(path: &Path, text: &str) -> Task {
 /// The body's `#` and `##` headings and what sits under them. Deeper headings
 /// (`###`) belong to the section they are written in, so a `### Notes` under
 /// `## Goal` cannot truncate the goal an agent is given.
-struct Sections {
+///
+/// Public because a source adapter writes a body and has to know what the queue
+/// will read out of it without keeping a second copy of the rule.
+pub struct Sections {
     found: Vec<(String, String)>,
 }
 
 impl Sections {
-    fn parse(body: &str) -> Self {
+    pub fn parse(body: &str) -> Self {
         let mut found: Vec<(String, String)> = Vec::new();
         let mut current: Option<(String, String)> = None;
         let mut fenced = false;
@@ -746,7 +885,7 @@ impl Sections {
     }
 
     /// The section's text, trimmed; `None` when the body does not have it.
-    fn section(&self, heading: &str) -> Option<String> {
+    pub fn section(&self, heading: &str) -> Option<String> {
         self.found
             .iter()
             .find(|(name, _)| name == heading)

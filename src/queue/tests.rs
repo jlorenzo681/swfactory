@@ -495,3 +495,128 @@ fn claim_tokens_are_sortable_iso8601_utc() {
     let leap = epoch + std::time::Duration::from_secs(1_709_164_800);
     assert_eq!(iso8601_utc(leap), "2024-02-29T00:00:00Z");
 }
+
+const CREATED: &str = "## Goal\n\nMirror the board.\n\n## Done when\n\n- tasks appear\n";
+
+#[test]
+fn create_writes_a_pending_task_a_person_could_have_written() {
+    let temp = Temp::new("create");
+    let created = temp
+        .queue()
+        .create("PROJ-118", "mirror the board", CREATED)
+        .expect("create");
+
+    assert_eq!(created.status, Status::Pending);
+    assert_eq!(created.title, "mirror the board");
+    assert_eq!(
+        temp.read("PROJ-118"),
+        format!("---\ntitle: mirror the board\nstatus: pending\n---\n\n{CREATED}")
+    );
+
+    // What a run sees is what was written.
+    let listed = &list(&temp.0).expect("list")[0];
+    assert_eq!(listed.id, "PROJ-118");
+    assert_eq!(listed.goal.as_deref(), Some("Mirror the board."));
+    assert!(listed.is_valid(), "{:?}", listed.refusals);
+}
+
+#[test]
+fn create_never_overwrites_a_task_that_is_already_there() {
+    let temp = Temp::new("create-exists");
+    temp.write("PROJ-118", TASK);
+
+    let error = temp
+        .queue()
+        .create("PROJ-118", "another", CREATED)
+        .expect_err("refused");
+    assert!(
+        matches!(error, Error::Exists(ref id) if id == "PROJ-118"),
+        "{error}"
+    );
+    assert_eq!(error.to_string(), "task \"PROJ-118\" already exists");
+    assert_eq!(temp.read("PROJ-118"), TASK);
+}
+
+#[test]
+fn create_refuses_a_body_the_queue_would_refuse_and_writes_nothing() {
+    let temp = Temp::new("create-refused");
+    let body = "## Goal\n\nhalf a brief\n";
+
+    let error = temp
+        .queue()
+        .create("PROJ-119", "half a brief", body)
+        .expect_err("refused");
+    assert!(
+        matches!(error, Error::Refused { ref message, .. } if message == "missing ## Done when section"),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "task \"PROJ-119\" cannot be created: missing ## Done when section"
+    );
+    assert!(
+        !temp.0.join(".swfactory/tasks/PROJ-119.md").exists(),
+        "nothing was written"
+    );
+}
+
+#[test]
+fn an_id_that_could_not_be_a_file_name_is_refused() {
+    let temp = Temp::new("bad-id");
+    let queue = temp.queue();
+    for id in ["", "../escape", "a/b", ".hidden", "with space"] {
+        let error = queue.create(id, "x", CREATED).expect_err("refused");
+        assert!(matches!(error, Error::BadId(_)), "{id}: {error}");
+    }
+}
+
+#[test]
+fn replace_swaps_the_brief_and_keeps_what_the_run_decided() {
+    let temp = Temp::new("replace");
+    temp.write(
+        "PROJ-118",
+        "---\ntitle: old title\nstatus: done\nrun: 2024-01-01T00:00:00Z/1\nbranch: factory/PROJ-118\npr: https://x/1\n---\n\n## Goal\n\nold\n\n## Done when\n\n- old\n",
+    );
+    let fresh = "## Goal\n\nnew brief\n\n## Done when\n\n- new\n";
+
+    let replaced = temp
+        .queue()
+        .replace("PROJ-118", "new title", fresh)
+        .expect("replace");
+
+    assert_eq!(replaced.title, "new title");
+    assert_eq!(replaced.status, Status::Done);
+    assert_eq!(replaced.pr.as_deref(), Some("https://x/1"));
+    assert_eq!(
+        temp.read("PROJ-118"),
+        "---\ntitle: new title\nstatus: done\nrun: 2024-01-01T00:00:00Z/1\nbranch: factory/PROJ-118\npr: https://x/1\n---\n\n## Goal\n\nnew brief\n\n## Done when\n\n- new\n"
+    );
+}
+
+#[test]
+fn replace_says_so_when_there_is_no_task_and_writes_nothing_when_the_brief_is_bad() {
+    let temp = Temp::new("replace-refused");
+    let queue = temp.queue();
+
+    let error = queue.replace("nope", "x", CREATED).expect_err("missing");
+    assert!(matches!(error, Error::UnknownTask(_)), "{error}");
+    assert_eq!(error.to_string(), "no task \"nope\"");
+
+    temp.write("PROJ-118", TASK);
+    let error = queue
+        .replace("PROJ-118", "x", "## Goal\n\nonly half\n")
+        .expect_err("refused");
+    assert!(matches!(error, Error::Refused { .. }), "{error}");
+    assert_eq!(temp.read("PROJ-118"), TASK);
+}
+
+#[test]
+fn create_makes_the_queue_directory_in_a_repository_that_has_none() {
+    let temp = Temp::new("create-first");
+    fs::remove_dir_all(temp.0.join(".swfactory/tasks")).expect("remove the empty queue");
+
+    temp.queue()
+        .create("001", "the first task", CREATED)
+        .expect("create");
+    assert!(temp.0.join(".swfactory/tasks/001.md").is_file());
+}

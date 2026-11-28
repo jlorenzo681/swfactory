@@ -45,6 +45,29 @@ Settings gains a light/dark toggle, persisted per user.
 - **Known status values** are `pending`, `running`, `done`, `failed`. Any other value — `blocked`, a typo, a status from a newer version — is a **refusal**, like a missing section: never claimed, named in the warning, non-zero exit. Silently reading it as `pending` would start an agent on a task someone deliberately parked, which is the one mistake a status field exists to prevent.
 - Ordering is filename order, lexicographically. Zero-prefixed names are the queue order; reordering the backlog is renaming a file. There is no priority field and no timestamp ordering, so the order a reader sees in a directory listing is the order it runs in.
 
+## Creating a file
+
+`swfactory plane pull` writes task files, so the queue needs a way in that is not a transition: a file
+that does not exist yet has no state to move from.
+
+- `create(id, title, body)` — refuses `task "<id>" already exists` rather than overwriting, renders a
+  bare frontmatter block plus the body, and creates `.swfactory/tasks/` if the repository has never
+  held a task. This is what makes a pull safe to run before every drain.
+- `replace(id, title, body)` — swaps the title and the body and **keeps the rest of the frontmatter**, so
+  `status`, `run`, `branch` and `pr` survive a re-import and a forced re-import of a task in flight does
+  not pretend it is pending again.
+
+Both **validate before writing**: the file is rendered, parsed back, and a rendered file that would
+carry a refusal is returned as `task "<id>" cannot be created: <message>` with nothing written to disk.
+So importability is this module's rule and there is no second parser to drift from it. An empty title
+is dropped rather than written, because a blank `title:` in frontmatter would blank the heading and
+the commit subject of a task that already had one.
+
+The id rule — letters, digits, `.`, `_`, `-`, and no leading `.` — is public as `is_usable_id`, because
+it is also the rule for a filename and for a branch suffix, and [swfactory-plane](../plane/SPEC.md)
+sends the same identifier back in a URL. One predicate, so the three cannot disagree about what an
+identifier is.
+
 ## Frontmatter
 
 A leading `---` line, `key: value` lines, a closing `---` line. Flat, no nesting, no quoting, one line per value — parsed and written by this module, never by a YAML library. The format is deliberately poorer than YAML so that rewriting it can never reformat a file a person hand-edited.
@@ -86,6 +109,9 @@ Plain data, never file handles or paths to internals:
 - `claim_next()` → **atomically** finds the next `pending` valid task in filename order and marks it `running`, returning it; `None` when the queue is empty. Atomic because concurrency is over tasks: two slots calling it at once must never receive the same task, so the search and the write happen under one in-process mutex. A separate `next()` + `claim()` pair would be exactly that race, so there is no such pair.
 - `complete(id, branch, pr)`, `fail(id, branch)`, `release(id)`, `retry(id)` — each returns the task as it now stands, or an error when the task does not exist or is not in the state the transition starts from, so a caller cannot skip a state by accident.
 - `recover()` → ids of the `running` tasks it returned to `pending`, called once at the start of a run.
+- `create(id, title, body)` and `replace(id, title, body)` → the task as written; see *Creating a file*.
+- `Sections::parse(body)` / `section(name)` — public because a source adapter asserts what this module
+  will read out of a body it just wrote, instead of owning a copy of the splitter.
 - The refusal list lives on each task (`refusals`, and `refusal_message()` for the one-line summary), so nothing has to be collected in parallel with the records.
 
 Callers never open a task file: the body and its sections travel in these records, which is how `worker` gets a prompt to write and `verify` gets its command without either module knowing the format.
@@ -95,3 +121,7 @@ Callers never open a task file: the body and its sections travel in these record
 ## Testing
 
 The module is pure over a temp directory: transitions are assertions on file content, including body-preservation, unknown-key survival and their position across a transition, unknown-status refusal, the title fallbacks, section boundaries around a nested `###`, fence unwrapping, atomicity under a simulated crash (the partial temp file is invisible and recovery reads the real file), lock contention (a second opener is refused and names the holder, and a released one is not), release of an abandoned claim, and — for concurrency — twenty-four `claim_next()` calls in flight returning twenty-four distinct tasks, the same one never twice. Claim tokens are checked against known instants (epoch, a leap day) rather than against the clock.
+`create` and `replace` are tested through the file they leave: a created task a drain could claim, an
+existing file never overwritten, a body this module would refuse written nowhere and reported with its
+own message, an id that could not be a file name (`""`, `../escape`, `a/b`, `.hidden`, `with space`),
+and a `replace` that keeps what a run decided (status, branch, pr) while swapping title and body.
