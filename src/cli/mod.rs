@@ -2,10 +2,10 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
 
 use crate::config;
 use crate::plane;
+use crate::worktree;
 
 pub const USAGE: &str = "\
 usage: swfactory <command> [options]
@@ -129,15 +129,8 @@ fn complain(message: &str) -> u8 {
 /// depend on which directory it was called from. The `worktree` module will own
 /// this lookup once it lands; until then the commands that need only a root ask
 /// git themselves.
+/// The repository lookup lives in `worktree`, which owns every git call; this
+/// is only the `Option` shape the command arms want.
 fn repository_root() -> Option<PathBuf> {
-    let output = Command::new("git")
-        .arg("rev-parse")
-        .arg("--show-toplevel")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (!text.is_empty()).then(|| PathBuf::from(text))
+    worktree::repo_root().ok()
 }
