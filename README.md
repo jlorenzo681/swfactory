@@ -16,9 +16,9 @@ This is an early build. The foundations are in; the thing you would actually run
 
 | | |
 | --- | --- |
-| **Works today** | `swfactory plane pull` / `plane push` — mirror a Plane project's Todo group into the task queue, and move the board to match what happened |
-| **Refuses politely** | `swfactory init`, `run`, `status` print `not implemented yet` and exit 2 |
-| **Built under them** | `config`, `queue`, `worktree`, `exec`, `worker`, `verify`, `plane` — each with its spec and its tests — 173 tests passing |
+| **Works today** | `swfactory status` prints the queue; `swfactory plane pull` / `plane push` — mirror a Plane project's Todo group into the task queue, and move the board to match what happened |
+| **Refuses politely** | `swfactory init` and `run` print `not implemented yet` and exit 2 |
+| **Built under them** | `config`, `queue`, `worktree`, `exec`, `worker`, `verify`, `plane` — each with its spec and its tests — 183 tests passing |
 
 There is no release yet: no binaries, no `cargo install`, nothing to download. Everything below describes the
 design the code is being built against, not a product you can use this afternoon.
