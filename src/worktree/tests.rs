@@ -671,3 +671,97 @@ fn concurrent_creates_all_succeed_and_leave_the_repository_consistent() {
     );
     assert_eq!(branches.lines().count(), 24, "{branches}");
 }
+
+#[test]
+fn a_commit_records_every_change_and_returns_its_sha() {
+    let repository = Repository::new("commit");
+    let repo = repository.repo();
+    let attempt = created(&repository, "PROJ-1");
+    fs::write(attempt.path.join("a.txt"), "edited\n").expect("edit");
+    fs::write(attempt.path.join("b.txt"), "new\n").expect("new file");
+
+    let sha = repo
+        .commit(&attempt.path, "the change the task asked for")
+        .expect("commit");
+
+    assert_eq!(sha, git(&attempt.path, &["rev-parse", "HEAD"]));
+    assert_ne!(sha, repository.head());
+    assert_eq!(git(&attempt.path, &["status", "--porcelain"]), "");
+    let files = git(&attempt.path, &["show", "--name-only", "--format=", &sha]);
+    assert_eq!(files, "a.txt\nb.txt");
+}
+
+#[test]
+fn committing_an_untouched_worktree_fails_with_gits_own_words() {
+    let repository = Repository::new("commit-nothing");
+    let attempt = created(&repository, "PROJ-1");
+
+    let error = repository
+        .repo()
+        .commit(&attempt.path, "nothing to see")
+        .expect_err("nothing staged");
+
+    assert!(matches!(&error, Error::Git { .. }), "{error:?}");
+    assert!(error.to_string().contains("nothing"), "{error}");
+}
+
+#[test]
+fn the_diff_is_the_change_between_the_base_and_the_branch() {
+    let repository = Repository::new("diff");
+    let repo = repository.repo();
+    let base = repository.head();
+    let attempt = created(&repository, "PROJ-1");
+    fs::write(attempt.path.join("a.txt"), "edited\n").expect("edit");
+    fs::write(attempt.path.join("b.txt"), "second\n").expect("new file");
+    repo.commit(&attempt.path, "work").expect("commit");
+
+    let diff = repo.diff(&attempt.branch, &base, DIFF_LINES).expect("diff");
+
+    assert!(!diff.truncated);
+    assert!(diff.stat.contains("a.txt"), "{}", diff.stat);
+    assert!(diff.stat.contains("b.txt"), "{}", diff.stat);
+    assert!(diff.patch.contains("+second"), "{}", diff.patch);
+    assert!(diff.patch.contains("-first"), "{}", diff.patch);
+}
+
+#[test]
+fn an_attempt_that_committed_nothing_differs_nowhere() {
+    let repository = Repository::new("diff-empty");
+    let repo = repository.repo();
+    let base = repository.head();
+    let attempt = created(&repository, "PROJ-1");
+    fs::write(attempt.path.join("a.txt"), "not committed\n").expect("edit");
+
+    let diff = repo.diff(&attempt.branch, &base, DIFF_LINES).expect("diff");
+
+    assert!(!diff.truncated);
+    assert_eq!(diff.stat, "");
+    assert_eq!(
+        diff.patch, "",
+        "the diff is what was committed, not what sits in the tree"
+    );
+}
+
+#[test]
+fn a_diff_longer_than_the_limit_is_cut_and_says_where_the_rest_is() {
+    let repository = Repository::new("diff-long");
+    let repo = repository.repo();
+    let base = repository.head();
+    let attempt = created(&repository, "PROJ-1");
+    let body: String = (1..=60).map(|line| format!("line {line}\n")).collect();
+    fs::write(attempt.path.join("long.txt"), body).expect("write");
+    repo.commit(&attempt.path, "a long one").expect("commit");
+
+    let diff = repo.diff(&attempt.branch, &base, 10).expect("diff");
+
+    assert!(diff.truncated);
+    assert!(diff.patch.lines().count() <= 10 + 2, "{}", diff.patch);
+    assert!(diff.patch.contains("+line 1"), "{}", diff.patch);
+    assert!(!diff.patch.contains("+line 60"), "{}", diff.patch);
+    assert!(
+        diff.patch.contains("git diff") && diff.patch.contains(&attempt.branch),
+        "the notice must say how to see the rest: {}",
+        diff.patch
+    );
+    assert!(diff.stat.contains("long.txt"), "the stat is never cut");
+}

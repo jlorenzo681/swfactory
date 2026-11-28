@@ -165,6 +165,11 @@ fn repo_root_in(dir: &Path) -> Result<PathBuf, Error> {
     Ok(PathBuf::from(text))
 }
 
+/// How much of a task's diff a report carries before it is cut. Enough for an
+/// ordinary task's whole change, short enough to read in a terminal; anything
+/// longer belongs on the branch, where `git diff` shows all of it.
+pub const DIFF_LINES: usize = 400;
+
 /// Where a task's worktree lives, relative to the repository root.
 pub const WORKTREES: &str = ".swfactory/worktrees";
 
@@ -175,6 +180,15 @@ pub struct Created {
     pub path: PathBuf,
     pub branch: String,
     pub recovered: bool,
+}
+
+/// A task's change, as a report reads it: the summary of what moved and the
+/// patch itself, possibly cut short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diff {
+    pub stat: String,
+    pub patch: String,
+    pub truncated: bool,
 }
 
 /// One repository, opened once per run and shared by the task threads.
@@ -393,6 +407,43 @@ impl Repo {
             let _ = spawn(Some(&self.root), &["branch", "--delete", "--force", branch]);
         }
         Ok(())
+    }
+
+    /// Stages everything in the worktree and commits it. This is the only commit
+    /// path in the codebase: a verified task's commit and the `wip:` commit that
+    /// parks a failure differ only in who pushes them, so they cannot diverge.
+    pub fn commit(&self, worktree: &Path, message: &str) -> Result<String, Error> {
+        git(worktree, &["add", "--all"])?;
+        git(worktree, &["commit", "--message", message])?;
+        git(worktree, &["rev-parse", "HEAD"])
+    }
+
+    /// The change between the pinned base and the attempt's branch, as the
+    /// report shows it: a stat line per file, then the patch cut at `max_lines`.
+    ///
+    /// Read from the branch rather than the worktree on purpose — a report is
+    /// read after the worktree is gone, and the branch is what a person can
+    /// still inspect.
+    pub fn diff(&self, branch: &str, base_sha: &str, max_lines: usize) -> Result<Diff, Error> {
+        let stat = git(&self.root, &["diff", "--stat", base_sha, branch, "--"])?;
+        let patch = git(&self.root, &["diff", base_sha, branch, "--"])?;
+        let lines = patch.lines().count();
+        if max_lines == 0 || lines <= max_lines {
+            return Ok(Diff {
+                stat,
+                patch,
+                truncated: false,
+            });
+        }
+        let cut: Vec<&str> = patch.lines().take(max_lines).collect();
+        Ok(Diff {
+            stat,
+            patch: format!(
+                "{}\n\ndiff truncated at {max_lines} of {lines} lines — git diff {base_sha}..{branch} shows the rest",
+                cut.join("\n")
+            ),
+            truncated: true,
+        })
     }
 
     /// Whether the agent changed anything. The run's only reason to fail a task
