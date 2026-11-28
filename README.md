@@ -139,4 +139,4 @@ Releases are planned as prebuilt binaries for `x86_64`/`aarch64` across Linux (`
 
 ## License
 
-MIT.
+MIT — see [LICENSE](LICENSE).
