@@ -50,7 +50,7 @@ Status values are exactly `pending`, `running`, `failed`, and `done`. Opening th
 
 ## Invariants
 
-1. **The user's checkout is never touched — except for `.swfactory/tasks/`.** No commit, checkout, reset, or staging in the main working tree; no writes to source files. The only writes are the atomic frontmatter transitions on task files (write temp file, rename). Uncommitted work in the main checkout is irrelevant to the factory, because worktrees are created from the base branch's commit, not from the working tree.
+1. **The user's checkout is never touched — except for `.swfactory/tasks/` and one additive `.gitignore` repair.** No commit, checkout, reset, or staging in the main working tree; no writes to source files. The writes are the atomic frontmatter transitions on task files (write temp file, rename) and appending the factory's ignored paths to `.gitignore` when they are missing (never reordering or reformatting what is there, never committing the result). Uncommitted work in the main checkout is irrelevant to the factory, because worktrees are created from the base branch's commit, not from the working tree.
 2. **Only verified work reaches a pull request.** Commit, push, and `gh pr create` happen only after the task's verification command exits zero in its worktree.
 3. **Nothing is pushed to the base branch, and nothing is force-pushed.** A task owns exactly one branch, `factory/<task-id>`, created from the base branch.
 4. **A task's edits exist only inside its own worktree.** Failure, interruption, and completion all remove that worktree; a branch outlives a failed task only if it was pushed.
