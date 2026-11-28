@@ -32,7 +32,7 @@ all, so the module graph, rather than discipline, is what guarantees that a Plan
 drain and that a run needs no network. Because the mirror is a directory of files, every sync is
 reviewable in a `git diff` before anything runs, and the board is also the only dashboard there is.
 
-Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. Three third-party crates, each justified by a requirement rather than convenience — a TOML parser that keeps source spans (so an unknown key can be named with its line), a signal handler (the two-`SIGINT` contract is behaviour, and a hand-rolled `sigaction` is unsafe code where a mistake loses work), and `libc` for killing process groups. Everything else is the standard library: threads for concurrency, hand-written argument parsing, no error framework and no async runtime. `plane` adds no crate either — Plane's JSON is four documented response shapes, so it is read by a hand-written parser, and HTTP is one `curl` process per request, a fourth external binary beside `git`, `gh` and the agent. The token lives in an environment variable the config names, reaches `curl` on stdin rather than `argv`, and is never written anywhere. `cargo build` produces one static binary and `cargo test` runs the suite.
+Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. Three third-party crates, each justified by a requirement rather than convenience — a TOML parser that keeps source spans (so an unknown key can be named with its line), a signal handler (the two-`SIGINT` contract is behaviour, and a hand-rolled `sigaction` is unsafe code where a mistake loses work), and `libc` for killing process groups. Only `cli` takes the signal handler: the modules that run a child process poll a cancel flag instead, so there is one place where a signal becomes a decision. Everything else is the standard library: threads for concurrency, hand-written argument parsing, no error framework and no async runtime. `plane` adds no crate either — Plane's JSON is four documented response shapes, so it is read by a hand-written parser, and HTTP is one `curl` process per request, a fourth external binary beside `git`, `gh` and the agent. The token lives in an environment variable the config names, reaches `curl` on stdin rather than `argv`, and is never written anywhere. `cargo build` produces one static binary and `cargo test` runs the suite.
 
 ## Task lifecycle
 
@@ -62,7 +62,7 @@ Status values are exactly `pending`, `running`, `failed`, and `done`. Opening th
 2. **Only verified work reaches a pull request.** Commit, push, and `gh pr create` happen only after the task's verification command exits zero in its worktree.
 3. **Nothing is pushed to the base branch, and nothing is force-pushed.** A task owns exactly one branch, `factory/<task-id>`, created from the base branch.
 4. **A task's work lives in its worktree or its branch, never in the main checkout.** The worktree is removed on every exit path. A failed attempt survives as a `wip:` commit on an unpushed branch; a successful one as a pushed branch and a pull request.
-5. **The worker is opaque.** swfactory passes a prompt file and a worktree, and reads only the exit code and the worktree's diff — never the agent's prose. This is what keeps it vendor-neutral.
+5. **The worker is opaque.** swfactory hands the task's facts and a worktree to the agent, and reads only the exit code and the worktree's diff — never the agent's prose. This is what keeps it vendor-neutral.
 6. **Git mutations are serialized.** Every `git` call goes through one mutex, so a run has at most one `git` in flight. Git already isolates most of this — a worktree carries its own index, and concurrent `worktree add`s were measured to succeed unserialized — so the lock is not a correctness claim about git: it guards the parts git shares (`FETCH_HEAD`, ref updates, `worktree prune`) and makes a failure attributable to the call that caused it rather than to a race. Concurrency is over tasks, not over git — and the same holds for the queue: claiming a task and choosing it are one atomic operation, so two slots never pick the same one.
 
 ## Human in the loop
@@ -99,9 +99,9 @@ Every path below is relative to the repository's git toplevel (`git rev-parse --
 .swfactory/
   tasks/<id>.md     committed — the queue, one state machine per file
   worktrees/<id>/   gitignored — one per running task
-  prompts/<id>.md   gitignored — the prompt for the last attempt
+  prompts/<id>.md   gitignored — the prompt for the last turn
   reports/<id>.md   gitignored — failure reports
-  logs/<id>.log     gitignored — raw agent and verification output
+  logs/<id>.log     gitignored — agent and verification output, escape sequences removed
   lock              gitignored — the advisory lock held by the run in progress
 ```
 
@@ -130,7 +130,7 @@ project   = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 token_env = "PLANE_API_KEY"                   # the variable's name, never the token
 ```
 
-`{prompt_file}` and `{worktree}` are the only substitutions; what goes into the prompt is [swfactory-worker](src/worker/SPEC.md)'s business.
+`{prompt_file}` and `{worktree}` are the only substitutions. The prompt itself is composed by [swfactory-worker](src/worker/SPEC.md) from the task's facts, so the statements every agent gets — the worktree it is already in, the command to make pass, and the three things not to do — live in one place rather than in the loop that orchestrates tasks.
 
 The prompt travels as a file rather than as an argument: task bodies are long, and quoting arbitrary markdown through a shell template is a bug factory.
 
@@ -142,4 +142,4 @@ The prompt travels as a file rather than as an argument: task bodies are long, a
 
 `init` writes `concurrency = 1` and the config has no defaults, so the serial default is a written value you can see and change rather than an invisible fallback. Parallel tasks are real but collide on ports, dev databases, and CPU, so opting in is the user's decision. The pool is a fixed set of in-flight tasks; a slot frees on completion, failure, or crash.
 
-`SIGINT` stops claiming and lets in-flight tasks finish — verified, committed, PR opened — while a second `SIGINT` aborts them: the agent's process group is killed, the task is released to `pending`, and its worktree is removed, which is the same end state as a crash plus the next run's recovery. The exception is the one step that cannot be interrupted safely: a task already inside `commit`, `push` or `gh pr create` finishes that step first, because killing `git` mid-write leaves an `index.lock` no later run can repair. A third `SIGINT` exits at once, for a `push` stuck on a dead network.
+`SIGINT` stops claiming and lets in-flight tasks finish — verified, committed, PR opened — while a second `SIGINT` aborts them: the agent's process group is killed (`SIGTERM`, ten seconds of grace, then `SIGKILL` — a stop should not cut a last write in half), the task is released to `pending`, and its worktree is removed, which is the same end state as a crash plus the next run's recovery. The exception is the one step that cannot be interrupted safely: a task already inside `commit`, `push` or `gh pr create` finishes that step first, because killing `git` mid-write leaves an `index.lock` no later run can repair. A third `SIGINT` exits at once, for a `push` stuck on a dead network.
