@@ -27,6 +27,7 @@ pub enum Error {
     },
     NotARepository(String),
     Malformed(String),
+    Tracked(Vec<String>),
 }
 
 impl std::fmt::Display for Error {
@@ -55,9 +56,25 @@ impl std::fmt::Display for Error {
                 }
             }
             Error::Malformed(message) => write!(f, "unexpected git output: {message}"),
+            Error::Tracked(paths) => write!(
+                f,
+                "git already tracks {}, which must be ignored; swfactory will not remove files from the index",
+                paths.join(", ")
+            ),
         }
     }
 }
+
+/// What `ensure_ignored` appends. Two lines rather than five: the wildcard
+/// covers whatever the directory grows later (`worktrees/`, `lock`, `prompts/`)
+/// and the single negation keeps the queue tracked, which is the one thing that
+/// must be committed.
+const IGNORED_BLOCK: [&str; 2] = [".swfactory/*", "!.swfactory/tasks/"];
+
+/// Every path under `.swfactory/` a run writes, other than the queue. All of
+/// them have to be ignored; probing each means a `.gitignore` that ignores one
+/// of them by hand still gets repaired for the others.
+const IGNORED_PATHS: [&str; 3] = ["worktrees", "lock", "prompts"];
 
 fn io(path: &Path, error: std::io::Error) -> Error {
     Error::Io {
@@ -219,6 +236,70 @@ impl Repo {
         }
         Ok(sha)
     }
+}
+
+impl Repo {
+    /// Guarantees the factory's own directory is ignored, repairing a missing
+    /// entry instead of refusing to run. Called once per run, before the base
+    /// is resolved.
+    ///
+    /// Whether a path is ignored is asked of git (`check-ignore`), not decided
+    /// by matching text: a person who already wrote `.swfactory/` or relies on
+    /// a global excludes file has said the same thing, and gets no redundant
+    /// block appended.
+    pub fn ensure_ignored(&self) -> Result<(), Error> {
+        let tracked = git(&self.root, &["ls-files", "--", ".swfactory"])?;
+        let offending: Vec<String> = tracked
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with(".swfactory/tasks/"))
+            .map(str::to_owned)
+            .collect();
+        if !offending.is_empty() {
+            return Err(Error::Tracked(offending));
+        }
+
+        for name in IGNORED_PATHS {
+            let path = format!(".swfactory/{name}");
+            let probe = spawn(Some(&self.root), &["check-ignore", "--quiet", &path])?;
+            if !probe.succeeded() {
+                return self.append_block();
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends the block, keeping everything already in the file byte for byte
+    /// — no reordering, no deduplication, no reformatting, and the file's own
+    /// line endings.
+    fn append_block(&self) -> Result<(), Error> {
+        let path = self.root.join(".gitignore");
+        let existing = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(io(&path, error)),
+        };
+        let eol = if existing.ends_with(b"\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut text = String::from_utf8_lossy(&existing).into_owned();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push_str(eol);
+        }
+        for line in IGNORED_BLOCK {
+            text.push_str(line);
+            text.push_str(eol);
+        }
+        write_atomic(&path, text.as_bytes())
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let temp = path.with_extension("swfactory-tmp");
+    std::fs::write(&temp, bytes).map_err(|error| io(&temp, error))?;
+    std::fs::rename(&temp, path).map_err(|error| io(path, error))
 }
 
 fn is_sha(text: &str) -> bool {

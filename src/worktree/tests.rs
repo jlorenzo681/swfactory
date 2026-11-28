@@ -95,7 +95,35 @@ impl Repository {
     fn worktrees(&self) -> String {
         git(&self.repo, &["worktree", "list", "--porcelain"])
     }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.repo.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("parent dir");
+        }
+        fs::write(&path, text).expect("write file");
+    }
+
+    fn read(&self, relative: &str) -> Option<String> {
+        fs::read_to_string(self.repo.join(relative)).ok()
+    }
+
+    fn ignores(&self, relative: &str) -> bool {
+        Command::new("git")
+            .current_dir(&self.repo)
+            .args(["check-ignore", "--quiet", relative])
+            .output()
+            .expect("check-ignore")
+            .status
+            .success()
+    }
+
+    fn status(&self) -> String {
+        git(&self.repo, &["status", "--porcelain"])
+    }
 }
+
+const BLOCK: &str = ".swfactory/*\n!.swfactory/tasks/\n";
 
 impl Drop for Repository {
     fn drop(&mut self) {
@@ -227,4 +255,128 @@ fn a_repository_with_no_extra_worktrees_lists_only_the_main_checkout() {
     let list = repository.worktrees();
 
     assert_eq!(list.matches("worktree ").count(), 1, "{list}");
+}
+
+#[test]
+fn a_repository_without_a_gitignore_gets_one_holding_the_block() {
+    let repository = Repository::new("no-gitignore");
+
+    repository.repo().ensure_ignored().expect("repair");
+
+    assert_eq!(repository.read(".gitignore").as_deref(), Some(BLOCK));
+}
+
+#[test]
+fn existing_content_is_kept_and_the_block_appended_after_it() {
+    let repository = Repository::new("existing");
+    repository.write(".gitignore", "target\n*.log\n");
+
+    repository.repo().ensure_ignored().expect("repair");
+
+    assert_eq!(
+        repository.read(".gitignore").as_deref(),
+        Some(format!("target\n*.log\n{BLOCK}").as_str())
+    );
+    assert!(repository.status().contains("?? .gitignore"));
+}
+
+#[test]
+fn a_file_without_a_trailing_newline_does_not_glue_onto_the_block() {
+    let repository = Repository::new("no-newline");
+    repository.write(".gitignore", "target");
+
+    repository.repo().ensure_ignored().expect("repair");
+
+    assert_eq!(
+        repository.read(".gitignore").as_deref(),
+        Some(format!("target\n{BLOCK}").as_str())
+    );
+}
+
+#[test]
+fn line_endings_already_in_the_file_are_used_for_the_block() {
+    let repository = Repository::new("crlf");
+    repository.write(".gitignore", "target\r\n");
+
+    repository.repo().ensure_ignored().expect("repair");
+
+    assert_eq!(
+        repository.read(".gitignore").as_deref(),
+        Some("target\r\n.swfactory/*\r\n!.swfactory/tasks/\r\n")
+    );
+}
+
+#[test]
+fn a_pattern_that_already_ignores_the_factory_is_left_alone() {
+    let repository = Repository::new("already-ignored");
+    repository.write(".gitignore", ".swfactory/\n");
+
+    repository.repo().ensure_ignored().expect("repair");
+
+    assert_eq!(
+        repository.read(".gitignore").as_deref(),
+        Some(".swfactory/\n")
+    );
+}
+
+#[test]
+fn repairing_twice_appends_the_block_once() {
+    let repository = Repository::new("twice");
+    let repo = repository.repo();
+
+    repo.ensure_ignored().expect("first repair");
+    repo.ensure_ignored().expect("second repair");
+
+    assert_eq!(repository.read(".gitignore").as_deref(), Some(BLOCK));
+}
+
+#[test]
+fn the_queue_stays_visible_and_the_worktrees_are_ignored() {
+    let repository = Repository::new("queue-visible");
+    repository.repo().ensure_ignored().expect("repair");
+    repository.write(".swfactory/tasks/PROJ-1.md", "# one\n");
+    repository.write(".swfactory/worktrees/PROJ-1/a.txt", "work\n");
+
+    assert!(repository.ignores(".swfactory/worktrees/PROJ-1/a.txt"));
+    assert!(repository.ignores(".swfactory/prompts/PROJ-1.md"));
+    assert!(!repository.ignores(".swfactory/tasks/PROJ-1.md"));
+    let status = git(
+        &repository.repo,
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    assert!(status.contains("?? .swfactory/tasks/PROJ-1.md"), "{status}");
+    assert!(!status.contains("worktrees"), "{status}");
+}
+
+#[test]
+fn a_tracked_path_outside_the_queue_is_refused_by_name() {
+    let repository = Repository::new("tracked");
+    repository.write(".swfactory/prompts/PROJ-1.md", "prompt\n");
+    git(
+        &repository.repo,
+        &["add", "--force", ".swfactory/prompts/PROJ-1.md"],
+    );
+    git(&repository.repo, &["commit", "--quiet", "-m", "oops"]);
+
+    let error = repository.repo().ensure_ignored().expect_err("refused");
+
+    assert!(
+        matches!(&error, Error::Tracked(paths) if paths == &[".swfactory/prompts/PROJ-1.md"]),
+        "expected that one path, got {error:?}"
+    );
+    assert!(
+        error.to_string().contains(".swfactory/prompts/PROJ-1.md"),
+        "the message must name the path: {error}"
+    );
+    assert_eq!(repository.read(".gitignore"), None, "nothing was written");
+}
+
+#[test]
+fn the_queue_being_tracked_is_not_a_problem() {
+    let repository = Repository::new("tracked-queue");
+    repository.write(".swfactory/tasks/PROJ-1.md", "# one\n");
+    git(&repository.repo, &["add", ".swfactory/tasks/PROJ-1.md"]);
+    git(&repository.repo, &["commit", "--quiet", "-m", "a task"]);
+
+    repository.repo().ensure_ignored().expect("repair");
 }
