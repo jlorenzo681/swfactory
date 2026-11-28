@@ -12,7 +12,7 @@ Runs the task's verification command and reports one bit: did it exit zero. It i
 
 ## Boundary
 
-- **Allowed:** `node:child_process`, `node:fs`/`node:path` for its log.
+- **Allowed:** `std::process::Command` and `libc` for the process group, `std::fs`/`std::path` for its log.
 - **Forbidden:** parsing the output for meaning, choosing a command, `git`, `gh`, the agent, task files, and every other module. In: worktree path, command string, timeout. Out: exit code, timeout flag, the last lines of output, the log path.
 - **It does not decide anything.** Whether a red verification earns one fix turn, and what a red one means for the task, belong to the run loop.
 

@@ -63,7 +63,7 @@ Priya has four small tasks: a dark-mode toggle, a 500 on upload, a rename in the
 - A five-task queue drains to five pull requests (or reports) in one unattended `swfactory run`.
 - Across a twenty-task run, no task modifies another task's worktree or the user's checkout.
 - A failed task's report is enough on its own to decide the next move, without re-reading the agent's transcript.
-- `npx swfactory init` to first pull request takes under ten minutes on a repo with a working test command.
+- Install to first pull request takes under ten minutes on a repo with a working test command.
 
 ## Capabilities
 
@@ -83,19 +83,19 @@ The smallest useful first build — each capability exists because a goal above 
 - **Safety.** swfactory never commits to the base branch and never force-pushes. A task's edits exist only in its own worktree and branch.
 - **Credentials.** It uses the user's existing git, `gh`, and agent CLI authentication, and stores no secrets of its own.
 - **Recoverability.** A run interrupted mid-task leaves nothing half-committed: the worktree is discarded and the task returns to pending, where the next run picks it up.
-- **Portability.** macOS and Linux, Node 22 or newer — every LTS line still supported, and no end-of-life runtime claimed.
+- **Portability.** macOS and Linux, as one static binary per target — nothing to install first, and no end-of-life runtime claimed. Building from source needs a Rust toolchain, which is the only version floor in the project.
 
 ## Technology
 
 | Aspect | Choice | Rationale |
 | --- | --- | --- |
-| Language / runtime | TypeScript on Node 22 or newer | Sits in the same ecosystem as the agent CLIs it shells out to; installs as `npx swfactory`. |
+| Language / runtime | Rust, compiled to a static binary | No runtime to install and no version floor for users; three crates chosen against a written-down budget instead of a framework stack. Installs from a release artifact, `cargo install`, or a package manager. |
 | Isolation | `git worktree`, one per task | Cheap real isolation with no containers or daemons. |
 | Pull requests | `gh` CLI | Uses the user's existing authentication; no app registration or token handling. |
 | Configuration | `swfactory.toml` | Hand-editable, reviewable in a diff, and adequate for six settings. |
 | Agent integration | A command template, e.g. `claude -p {prompt_file}` | Vendor-neutral by construction: a new agent is a config line, not a code change. |
 | Concurrency default | 1, raised in config | Parallel agents can collide on ports and databases, so the default is serial and opting in is the user's decision. |
-| Tests | `node:test`; no test framework | The suite is plain functions over temporary directories. The TypeScript compiler and Node's type definitions are the only dev dependencies, and a build step is what keeps the suite runnable on every supported Node rather than only where type stripping is switched on. |
+| Tests | `cargo test`; no test framework | Unit tests live inline beside the code and cross-module behaviour drives the compiled binary against a temporary git repository with a fake agent. The standard library is the only test dependency. |
 
 ## Alternatives Considered
 

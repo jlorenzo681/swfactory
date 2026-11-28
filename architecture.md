@@ -8,7 +8,7 @@ parent: swfactory
 
 # swfactory architecture
 
-One short-lived Node process that reads a task queue, drives external agent CLIs through git worktrees, and hands the results to a human as pull requests. Its shape is chosen to keep the whole tool auditable in one sitting (see [swfactory](goal-and-requirements.md)).
+One short-lived process that reads a task queue, drives external agent CLIs through git worktrees, and hands the results to a human as pull requests. Its shape is chosen to keep the whole tool auditable in one sitting (see [swfactory](goal-and-requirements.md)).
 
 ## Topology
 
@@ -25,7 +25,7 @@ swfactory run
   └── on failure: writes a report            (report)
 ```
 
-Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. The only runtime dependency is a TOML parser for `swfactory.toml`; TypeScript and Node's type definitions are dev dependencies, so an installed package pulls one module and no framework. `tsc` builds and `node --test` runs the suite — no bundler, no transpiler chain, no test runner.
+Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. Three third-party crates, each justified by a requirement rather than convenience — a TOML parser that keeps source spans (so an unknown key can be named with its line), a signal handler (the two-`SIGINT` contract is behaviour, and a hand-rolled `sigaction` is unsafe code where a mistake loses work), and `libc` for killing process groups. Everything else is the standard library: threads for concurrency, hand-written argument parsing, no error framework and no async runtime. `cargo build` produces one static binary and `cargo test` runs the suite.
 
 ## Task lifecycle
 
@@ -44,7 +44,7 @@ pending ──claim──▶ running ──verified, PR opened──▶ done
 - **Claim is atomic and happens first.** `pending → running` is written before the worktree exists, so a task can never be started twice, and a crash always leaves evidence of what was in flight.
 - **A failed task is parked, not retried.** `failed` tasks are skipped by `swfactory run`; `swfactory run --retry <id>` resets one to `pending`. The queue keeps draining through a failure.
 - **A failure parks the attempt, not just the report.** Changes left in a failing worktree are committed as `wip: <task title>` on the task's own branch before the worktree is removed, so the work is inspectable with one `git diff`. A `wip:` commit is never pushed: only verification earns a push.
-- **Recovery is a status sweep, not a journal.** A task in `running` whose recorded process is gone is reset to `pending` at the start of the next run. This is the mechanism behind the goal doc's recoverability requirement: an interrupted task is abandoned, not judged, so it gets no report and no `wip:` commit. Its one blind spot is honest: a crash between pushing a branch and recording the PR leaves a pushed branch with no PR on the task, so the retry opens a second pull request and closing the superseded one is a human's call — the same call `publish` already asks for when a retry finds an earlier PR.
+- **Recovery is a lock, not a journal.** A run holds an advisory exclusive `flock` on `.swfactory/lock` for its whole life, and the kernel drops it when the process dies. That single fact is the whole crash mechanism: a run that holds the lock knows no other run is active, so every task it finds in `running` was abandoned and goes back to `pending`. No pid check, no heartbeat, and no staleness heuristic that lies across containers and pid namespaces. This is the mechanism behind the goal doc's recoverability requirement: an interrupted task is abandoned, not judged, so it gets no report and no `wip:` commit. Its one blind spot is honest: a crash between pushing a branch and recording the PR leaves a pushed branch with no PR on the task, so the retry opens a second pull request and closing the superseded one is a human's call — the same call `publish` already asks for when a retry finds an earlier PR.
 - **`status` reads the same files `run` writes** — it holds no state of its own, so it cannot disagree with a running factory.
 
 Status values are exactly `pending`, `running`, `failed`, and `done`. Opening the pull request is the last step inside `running`, not a state of its own — a task that stops before a PR exists can only be `failed` or back to `pending`.
@@ -66,7 +66,7 @@ This is a deliberate boundary, not a gap. A pause would force swfactory to hold 
 
 ## Modules
 
-Single npm package. Each module is a directory `src/<name>/` holding an `index.ts` and its own `SPEC.md`; `bin/swfactory.ts` is the only executable and does nothing but call `cli` and set the exit code, so argument parsing has exactly one home. Each module's tests sit beside it as `*.test.ts` and use `node:test` — a module is done when its Testing section exists as code. `tsc` compiles `src/` and `bin/` into `dist/`, which is what the `bin` field points at and what `node --test` runs; the source is never executed directly, so nothing depends on Node's type stripping.
+Single crate, one binary. Each module is a directory `src/<name>/` holding a `mod.rs` and its own `SPEC.md`; `src/main.rs` is the only executable and does nothing but call `cli::main` and set the exit code, so argument parsing has exactly one home. A module's unit tests live inline in it as `#[cfg(test)] mod tests`, and behaviour that crosses modules lives in `tests/` as integration tests driving the compiled binary — a module is done when its Testing section exists as code. `cargo build` produces the binary and `cargo test` builds and runs both suites; there is no separate transpile step, no bundler, and nothing to install beyond the toolchain.
 
 | Module | Owns | Depends on |
 | --- | --- | --- |
@@ -94,7 +94,7 @@ Every path below is relative to the repository's git toplevel (`git rev-parse --
   prompts/<id>.md   gitignored — the prompt for the last attempt
   reports/<id>.md   gitignored — failure reports
   logs/<id>.log     gitignored — raw agent and verification output
-  lock              gitignored — the pid holding this repository
+  lock              gitignored — the advisory lock held by the run in progress
 ```
 
 The ignored paths are covered by one block rather than a line per file — `.swfactory/*` with `!.swfactory/tasks/` — so a file added to the directory later cannot silently leak into a commit.
@@ -128,4 +128,4 @@ The prompt travels as a file rather than as an argument: task bodies are long, a
 
 `init` writes `concurrency = 1` and the config has no defaults, so the serial default is a written value you can see and change rather than an invisible fallback. Parallel tasks are real but collide on ports, dev databases, and CPU, so opting in is the user's decision. The pool is a fixed set of in-flight tasks; a slot frees on completion, failure, or crash.
 
-`SIGINT` stops claiming and lets in-flight tasks finish — verified, committed, PR opened — while a second `SIGINT` aborts them: the agent's process group is killed, the task is released to `pending`, and its worktree is removed, which is the same end state as a crash plus the next run's sweep. The exception is the one step that cannot be interrupted safely: a task already inside `commit`, `push` or `gh pr create` finishes that step first, because killing `git` mid-write leaves an `index.lock` the sweep cannot repair. A third `SIGINT` exits at once, for a `push` stuck on a dead network.
+`SIGINT` stops claiming and lets in-flight tasks finish — verified, committed, PR opened — while a second `SIGINT` aborts them: the agent's process group is killed, the task is released to `pending`, and its worktree is removed, which is the same end state as a crash plus the next run's recovery. The exception is the one step that cannot be interrupted safely: a task already inside `commit`, `push` or `gh pr create` finishes that step first, because killing `git` mid-write leaves an `index.lock` no later run can repair. A third `SIGINT` exits at once, for a `push` stuck on a dead network.

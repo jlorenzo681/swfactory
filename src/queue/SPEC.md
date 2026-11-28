@@ -12,8 +12,8 @@ Owns the backlog: reading task files, deciding what is runnable and in what orde
 
 ## Boundary
 
-- **Allowed:** `node:fs`, `node:path`, `node:os` — files on disk are the whole domain. A lockfile.
-- **Forbidden:** `child_process`, git, `gh`, and every other module. The queue does not know a worktree, an agent, or a pull request exists; it knows names, statuses, and a branch/PR string it was handed.
+- **Allowed:** `std::fs`, `std::path`, and the advisory lock on `.swfactory/lock` — files on disk are the whole domain.
+- **Forbidden:** `std::process::Command`, git, `gh`, and every other module. The queue does not know a worktree, an agent, or a pull request exists; it knows names, statuses, and a branch/PR string it was handed.
 - **Direction:** called by the run loop and by `status`. It calls nothing upward, and takes its directory and configuration as parameters rather than reading them.
 
 ## The task file
@@ -61,16 +61,16 @@ A leading `---` line, `key: value` lines, a closing `---` line. Flat, no nesting
 | `running` | `running` | The single fix turn: `run` is replaced with a new token. |
 | `running` | `done` | Verification passed and the PR exists. Sets `branch` and `pr`, clears `run`. |
 | `running` | `failed` | Agent failed, fix turn failed, or publish failed. Clears `run`; keeps `branch` when the attempt left commits on it or pushed it. |
-| `running` | `pending` | Release: interrupted run, `SIGINT`, or a stale claim recovered at the start of a run. Clears `run`. |
+| `running` | `pending` | Release: interrupted run, `SIGINT`, or an abandoned claim recovered at the start of a run. Clears `run`. |
 | `failed` | `pending` | Only by explicit `swfactory run --retry <id>`. |
 
-`run` is the claim token, `<iso8601>/<pid>`. It is written before any other effect, so a crash always leaves evidence of which task was in flight. The status sweep at the start of a run treats a `running` task as stale when no process with that pid is alive, and releases it to `pending`; a live pid is left alone. Because the factory is local-only, pid is a sufficient liveness test and no heartbeat is needed.
+`run` is the claim token, `<iso8601>/<pid>`. It is written before any other effect, so a crash always leaves evidence of which task was in flight — the pid is there to be *read by a human* opening the file, not to decide anything. Liveness is the lock: a run holding it knows no other run is active, so a `running` task it finds is abandoned by definition and returns to `pending`. That is why there is no staleness test here to get wrong on a container, a pid namespace, or a recycled pid.
 
 `failed` is a parking state, not a retry queue: `swfactory run` skips it, and only `--retry` brings one back. A retry also clears `branch` and `pr`: the next attempt gets its own branch name, and a stale `pr` would make `status` point at a superseded pull request.
 
 ## One process per repository
 
-Claiming is atomic *because* this module holds `.swfactory/lock` (pid, created on run start, removed on exit) and refuses to start when a live pid already holds it. A stale lock — dead pid — is reclaimed with a warning. This is what makes "a task can never start twice" true across two terminals, and it is the queue's job rather than the run loop's, since the queue is the module that could be corrupted by a second writer.
+Claiming is atomic *because* this module holds an advisory exclusive lock on `.swfactory/lock` for the whole run and refuses to start when it is already held. The kernel releases it when the holder dies, so there is no stale lock and nothing to reclaim — the failure mode that needs a heuristic is designed out rather than detected. This is what makes "a task can never start twice" true across two terminals, and it is the queue's job rather than the run loop's, since the queue is the module that could be corrupted by a second writer.
 
 The lock covers processes; `claimNext()`'s mutex covers the tasks inside one. Concurrency above one means several pipelines ask for work at the same moment, and the lock says nothing about two of them in the same process — which is why the transition and the choice of task are one operation rather than two calls a caller could interleave.
 
@@ -89,4 +89,4 @@ Callers never open a task file: the body and its sections travel in these record
 
 ## Testing
 
-The module is pure over a temp directory: transitions are assertions on file content, including body-preservation, unknown-key survival, unknown-status refusal, atomicity under a simulated crash, lock contention, stale-pid release, and — for concurrency — many `claimNext()` calls in flight returning distinct tasks, never the same one twice, and never a task that a refusal excluded.
+The module is pure over a temp directory: transitions are assertions on file content, including body-preservation, unknown-key survival, unknown-status refusal, atomicity under a simulated crash, lock contention (a second opener is refused, and a released one is not), release of an abandoned claim, and — for concurrency — many `claimNext()` calls in flight returning distinct tasks, never the same one twice, and never a task that a refusal excluded.

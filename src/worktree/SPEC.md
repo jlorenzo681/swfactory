@@ -12,7 +12,7 @@ Owns every `git` command the factory runs: resolving the base commit, creating a
 
 ## Boundary
 
-- **Allowed:** `node:child_process` to run `git`, and `node:fs`/`node:path` for the worktree directory.
+- **Allowed:** `std::process::Command` to run `git`, and `std::fs`/`std::path` for the worktree directory.
 - **Forbidden:** `gh`, the agent command, task files, and the other modules. It knows a task by id and a base by commit sha, nothing more.
 - **It never touches the main working tree.** No `checkout`, `reset`, `stash`, `clean`, or `add` outside a worktree. Fetching is the one operation on the main checkout's refs, and it moves nothing the user is working on.
 

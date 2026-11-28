@@ -12,7 +12,7 @@ Runs one coding agent, once, over one worktree, and reports only what can be obs
 
 ## Boundary
 
-- **Allowed:** `node:child_process`, `node:fs`/`node:path` for the prompt file and the log.
+- **Allowed:** `std::process::Command` and `libc` for process groups, `signal-hook` for the timeout, `std::fs`/`std::path` for the prompt file and the log.
 - **Forbidden:** parsing the agent's output for meaning, `git`, task files, and every other module. In: command template, prompt file, worktree path, timeout. Out: exit code, timeout or spawn status, log path. Whether the tree changed is deliberately **not** this module's question — the run loop asks the worktree module, which is where all git lives.
 - **It never interprets.** No retries inside, no "looks like it gave up" heuristics, no summarising. One invocation, one result — which is exactly what keeps a new agent a configuration line.
 

@@ -12,7 +12,7 @@ Turns a verified worktree into a pull request. Everything irreversible in a run 
 
 ## Boundary
 
-- **Allowed:** `worktree` (for `commit`, `push`, and the git mutex), `node:child_process` for `gh`, `node:fs` for a temp body file.
+- **Allowed:** `worktree` (for `commit`, `push`, and the git mutex), `std::process::Command` for `gh`, `std::fs` for a temp body file.
 - **Forbidden:** running `git` directly — every git write goes through the worktree module, which owns the repository and the mutex — and task files, the agent, verify, and the queue. It receives a worktree path, a branch, the base branch, and the task's text as plain values.
 - **Depends on:** `worktree`.
 

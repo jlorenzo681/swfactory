@@ -12,8 +12,8 @@ The command surface and the run loop. It owns argument parsing, the order in whi
 
 ## Boundary
 
-- **Allowed:** every other module, `node:process`, and terminal output.
-- **Forbidden:** `git`, `gh`, the agent command, task files, and file formats. Every effect is a call into `config`, `queue`, `worktree`, `worker`, `verify`, `publish`, or `report`; if the loop is ever reaching for `child_process` itself, a module is missing something.
+- **Allowed:** every other module, `std::env`/`std::process`, and terminal output.
+- **Forbidden:** `git`, `gh`, the agent command, task files, and file formats. Every effect is a call into `config`, `queue`, `worktree`, `worker`, `verify`, `publish`, or `report`; if the loop is ever reaching for `std::process::Command` itself, a module is missing something.
 - **It holds no state.** The queue's files are the state; the loop keeps only in-memory slots for what is in flight.
 
 ## Commands
@@ -39,11 +39,11 @@ The verify command is detected from the project's own files, first match wins: `
 The order is the contract; each step exists because running it later breaks something.
 
 1. **Root and config.** `worktree.repoRoot()` → `git rev-parse --show-toplevel`; every path in the run is rooted there, so a run from a subdirectory acts on the whole repository, and a directory outside a git worktree is exit **2**. Then `config` validates `<root>/swfactory.toml`. Invalid → exit **2**, naming the file and the key.
-2. **Lock.** `queue` acquires `.swfactory/lock`; held by a live pid → exit **2** ("already running, pid N").
+2. **Lock.** `queue` takes an advisory exclusive lock on `.swfactory/lock`; already held → exit **2** ("already running"). The kernel drops the lock when the process dies, so there is no stale lock to detect and nothing to reclaim.
 3. **Retry, if asked.** `--retry <id>` calls `queue.retry(id)` — `failed → pending` — and nothing else. An unknown or non-failed id → exit 2. It runs *inside* the lock: a retry is a task-file write, and the lock is what makes the queue the single writer.
 4. **Ignore repair.** `worktree.ensureIgnored()`.
 5. **Base.** `worktree.prepareBase()` → one fetch, one pinned sha. Failure → exit **2** with git's stderr verbatim, before anything is claimed.
-6. **Sweep.** Every `running` task whose pid is dead goes back to `pending`. This is the crash recovery, and it happens after the lock so two runs cannot sweep each other's claims.
+6. **Recover.** Every task still in `running` goes back to `pending`. Holding the lock *is* the proof that no other run is active, so nothing is needed beyond the status itself — no pid check, no heartbeat. This is the crash recovery, and it happens after the lock so two runs cannot recover each other's claims.
 7. **Drain.** Before the first claim, `publish.preflight()` checks `gh` — not at startup, because a `run --retry` that finds nothing to drain must not need a pull-request tool. Then, while a slot is free, `queue.claimNext()` returns a task already claimed, and the loop runs the task pipeline below. `--once` stops after the first claim.
 8. **Summary and exit.** Release the lock, print the summary, exit with the code below.
 
@@ -68,7 +68,7 @@ The effective verification command is resolved **once, here** — the task's `##
 
 The first `SIGINT` stops claiming and lets in-flight tasks finish normally — verified, committed, PR opened — then exits. An agent run costs tokens and time; discarding one to save a few seconds of waiting is a bad trade, and the tasks behind it are not going anywhere.
 
-A second `SIGINT` aborts the in-flight tasks, except the one step it cannot safely interrupt. The agent's and verification's process groups are killed, each affected task is released to `pending`, its worktree is removed, and the run exits 130 — the same end state a crash produces, which is why the recovery sweep in step 6 is enough to cover both. A task already past the agent, inside `commit`, `push` or `gh pr create`, finishes that step first: killing `git` mid-commit leaves an `index.lock` and a repository the sweep cannot repair, and `publish` has no timeout to wait out. A third `SIGINT` exits immediately with 130, leaving whatever git left behind to be cleaned up by hand — the escape hatch for a `push` wedged on a dead network.
+A second `SIGINT` aborts the in-flight tasks, except the one step it cannot safely interrupt. The agent's and verification's process groups are killed, each affected task is released to `pending`, its worktree is removed, and the run exits 130 — the same end state a crash produces, which is why the recovery in step 6 is enough to cover both. A task already past the agent, inside `commit`, `push` or `gh pr create`, finishes that step first: killing `git` mid-commit leaves an `index.lock` and a repository no later run can repair, and `publish` has no timeout to wait out. A third `SIGINT` exits immediately with 130, leaving whatever git left behind to be cleaned up by hand — the escape hatch for a `push` wedged on a dead network.
 
 ## Terminal
 
@@ -92,4 +92,4 @@ Two streams, one rule: **stdout carries the answer, stderr carries the noise.** 
 
 ## Testing
 
-End to end against a temporary repository with a fake agent, which is the only way to test the order that matters: config error before lock, lock before retry, retry before fetch, fetch before claim, sweep before claim, a run from a subdirectory acting on the repository root, `--once` stopping after one task, a failing task not stopping the drain, a failed attempt leaving a `wip:` commit on a kept branch, cleanup on every pipeline exit, stdout holding only the summary, first-`SIGINT` letting a task finish, second-`SIGINT` releasing it, and each exit code above. Run with `npm test` — `tsc` first, then `node --test` over the compiled tree.
+End to end against a temporary repository with a fake agent, which is the only way to test the order that matters: config error before lock, lock before retry, retry before fetch, fetch before claim, recovery before claim, a run from a subdirectory acting on the repository root, `--once` stopping after one task, a failing task not stopping the drain, a failed attempt leaving a `wip:` commit on a kept branch, cleanup on every pipeline exit, stdout holding only the summary, first-`SIGINT` letting a task finish, second-`SIGINT` releasing it, and each exit code above. Run with `cargo test`, which builds the binary and drives it.

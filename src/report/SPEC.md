@@ -12,7 +12,7 @@ Writes the one thing a failed run leaves behind. Because every worktree is remov
 
 ## Boundary
 
-- **Allowed:** `node:fs`/`node:path`. It renders and writes; it runs nothing.
+- **Allowed:** `std::fs`/`std::path`. It renders and writes; it runs nothing.
 - **Forbidden:** `git`, `gh`, the agent, task files, and every other module. Everything it prints arrives as a plain object: the task, the outcome, the branch, the verify command and its tail, the log path, and the diff stat and patch — fetched by the caller through `worktree.diff()`.
 - **Depends on:** nothing. It is a pure function from a result object to a markdown file, which is what makes it testable with a golden file.
 
