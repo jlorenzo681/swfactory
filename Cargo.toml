@@ -1,0 +1,23 @@
+[package]
+name = "swfactory"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A markdown task queue that turns each task into a git worktree, an agent run, and a verified pull request."
+license = "MIT"
+
+[dependencies]
+# Parses swfactory.toml keeping source spans, so an unknown key can be named
+# with its line number. Not serde: it rejects an unknown field without saying
+# which line it was on.
+toml_edit = "0.23"
+# The two-SIGINT contract is behaviour; a hand-rolled sigaction is unsafe code
+# in the one place a mistake loses a user's work.
+signal-hook = "0.3"
+# kill(-pgid) for agent and verify process groups.
+libc = "0.2"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
