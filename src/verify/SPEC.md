@@ -26,6 +26,8 @@ Invoked as `sh -c <command>` with the worktree as the working directory and the 
 
 ## Outcome
 
+`run({ taskId, worktreePath, command, timeoutMinutes })` → `{ passed, exitCode, timedOut, tail, logPath }`, where `tail` is the last 50 non-empty lines.
+
 | Observed | Result |
 | --- | --- |
 | exit 0 | `passed` |

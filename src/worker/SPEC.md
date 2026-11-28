@@ -46,6 +46,8 @@ For the fix turn the same file is rewritten with the failure appended: the comma
 
 ## Outcome
 
+`run({ taskId, worktreePath, prompt, command, timeoutMinutes })` → `{ outcome, exitCode, tail, logPath }`.
+
 This module reports an exit code, an optional timeout or spawn failure, and the log path. The rows below show how the run loop composes those with the worktree module's view of the tree (`hasChanges`), which is the only place the diff is inspected.
 
 | Observed | Result |

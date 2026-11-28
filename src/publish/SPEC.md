@@ -16,12 +16,16 @@ Turns a verified worktree into a pull request. Everything irreversible in a run 
 - **Forbidden:** running `git` directly — every git write goes through the worktree module, which owns the repository and the mutex — and task files, the agent, verify, and the queue. It receives a worktree path, a branch, the base branch, and the task's text as plain values.
 - **Depends on:** `worktree`.
 
+## Callable
+
+`preflight()` → `commit()` → `push()` → `openPr()`. Four separate calls because the run loop decides when a task is ready to ship: `preflight` runs once per run, the other three once per task, and `openPr` returns the PR URL `queue.complete` records.
+
 ## Sequence
 
 1. **Preflight** — once per run, before the first claim but not at startup: `gh --version` and `gh auth status`. Missing CLI or no auth stops the run with exit 2 and the command to run (`gh auth login`), because discovering it after an agent has spent twenty minutes is the worst possible time — and a `run --retry` that finds nothing to drain never needs it.
 2. **Commit** — `worktree.commit()` with a message composed here: subject is the task title (frontmatter `title`, else the `#` heading, else the task id); body is one line, `Task: .swfactory/tasks/<task-id>.md`. No generated noise, no attribution trailer — the commit should read like something you would have written. This is the only commit that ships; the `wip:` commit a failed attempt leaves is composed by the run loop and never reaches this module.
 3. **Push** — `worktree.push(branch)` → `git push -u origin <branch>`. Never `--force`, never `--force-with-lease` (architecture invariant 3). A non-fast-forward rejection fails the task with git's message: it means a human pushed to that branch name, and that is not the factory's argument to win.
-4. **Open** — `gh pr create --base <base_branch> --head <branch> --title <title> --body-file <tmp>`.
+4. **Open** — `gh pr create --base <base_branch> --head <branch> --title <title> --body-file <tmp>`, the body written under `os.tmpdir()` — never inside the worktree, where a stray file could be picked up by a later commit or appear in the task's own diff.
 
 The PR opens **ready for review**, never as a draft. The body is the task's markdown verbatim (goal, acceptance criteria), followed by a short footer:
 
@@ -35,9 +39,9 @@ The footer is the provenance: it says a machine wrote this and what was actually
 
 ## Rules
 
-- **A PR exists only for verified work.** `open` is unreachable from any path that did not pass `verify`; the module has no "open anyway" call.
+- **A PR exists only for verified work.** `openPr` is unreachable from any path that did not pass `verify`; the module has no "open anyway" call.
 - **One branch, one PR.** Attempt branches are unique per attempt (worktree module), so a retry never reuses a PR and never needs to close one — the superseded PR is closed by a human.
-- **The body is data, not a template.** It is written to a temp file and passed with `--body-file`: task text contains backticks, quotes and `$`, and none of it should pass through a shell.
+- **The body is data, not a template.** It is written to a temp file under `os.tmpdir()` and passed with `--body-file`: task text contains backticks, quotes and `$`, and none of it should pass through a shell. The file is removed whatever `gh` returns.
 - **A failure is a task failure, not a run abort.** A rejected push or a `gh` error parks the task with a report; the queue keeps draining.
 
 ## Failure surface

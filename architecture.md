@@ -44,7 +44,7 @@ pending ──claim──▶ running ──verified, PR opened──▶ done
 - **Claim is atomic and happens first.** `pending → running` is written before the worktree exists, so a task can never be started twice, and a crash always leaves evidence of what was in flight.
 - **A failed task is parked, not retried.** `failed` tasks are skipped by `swfactory run`; `swfactory run --retry <id>` resets one to `pending`. The queue keeps draining through a failure.
 - **A failure parks the attempt, not just the report.** Changes left in a failing worktree are committed as `wip: <task title>` on the task's own branch before the worktree is removed, so the work is inspectable with one `git diff`. A `wip:` commit is never pushed: only verification earns a push.
-- **Recovery is a status sweep, not a journal.** A task in `running` whose recorded process is gone is reset to `pending` at the start of the next run. This is the mechanism behind the goal doc's recoverability requirement: an interrupted task is abandoned, not judged, so it gets no report and no `wip:` commit.
+- **Recovery is a status sweep, not a journal.** A task in `running` whose recorded process is gone is reset to `pending` at the start of the next run. This is the mechanism behind the goal doc's recoverability requirement: an interrupted task is abandoned, not judged, so it gets no report and no `wip:` commit. Its one blind spot is honest: a crash between pushing a branch and recording the PR leaves a pushed branch with no PR on the task, so the retry opens a second pull request and closing the superseded one is a human's call — the same call `publish` already asks for when a retry finds an earlier PR.
 - **`status` reads the same files `run` writes** — it holds no state of its own, so it cannot disagree with a running factory.
 
 Status values are exactly `pending`, `running`, `failed`, and `done`. Opening the pull request is the last step inside `running`, not a state of its own — a task that stops before a PR exists can only be `failed` or back to `pending`.
@@ -56,7 +56,7 @@ Status values are exactly `pending`, `running`, `failed`, and `done`. Opening th
 3. **Nothing is pushed to the base branch, and nothing is force-pushed.** A task owns exactly one branch, `factory/<task-id>`, created from the base branch.
 4. **A task's work lives in its worktree or its branch, never in the main checkout.** The worktree is removed on every exit path. A failed attempt survives as a `wip:` commit on an unpushed branch; a successful one as a pushed branch and a pull request.
 5. **The worker is opaque.** swfactory passes a prompt file and a worktree, and reads only the exit code and the worktree's diff — never the agent's prose. This is what keeps it vendor-neutral.
-6. **Git mutations are serialized.** Worktree create/remove and commit go through one queue, because concurrent `git` writes in one repository contend on `index.lock`. Concurrency is over tasks, not over git.
+6. **Git mutations are serialized.** Worktree create/remove and commit go through one queue, because concurrent `git` writes in one repository contend on `index.lock`. Concurrency is over tasks, not over git — and the same holds for the queue: claiming a task and choosing it are one atomic operation, so two slots never pick the same one.
 
 ## Human in the loop
 
@@ -126,4 +126,4 @@ The prompt travels as a file rather than as an argument: task bodies are long, a
 
 `init` writes `concurrency = 1` and the config has no defaults, so the serial default is a written value you can see and change rather than an invisible fallback. Parallel tasks are real but collide on ports, dev databases, and CPU, so opting in is the user's decision. The pool is a fixed set of in-flight tasks; a slot frees on completion, failure, or crash.
 
-`SIGINT` stops claiming and lets in-flight tasks finish — verified, committed, PR opened — while a second `SIGINT` aborts them: the agent's process group is killed, the task is released to `pending`, and its worktree is removed, which is the same end state as a crash plus the next run's sweep.
+`SIGINT` stops claiming and lets in-flight tasks finish — verified, committed, PR opened — while a second `SIGINT` aborts them: the agent's process group is killed, the task is released to `pending`, and its worktree is removed, which is the same end state as a crash plus the next run's sweep. The exception is the one step that cannot be interrupted safely: a task already inside `commit`, `push` or `gh pr create` finishes that step first, because killing `git` mid-write leaves an `index.lock` the sweep cannot repair. A third `SIGINT` exits at once, for a `push` stuck on a dead network.

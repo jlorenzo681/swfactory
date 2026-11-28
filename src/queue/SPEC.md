@@ -71,13 +71,15 @@ A leading `---` line, `key: value` lines, a closing `---` line. Flat, no nesting
 
 Claiming is atomic *because* this module holds `.swfactory/lock` (pid, created on run start, removed on exit) and refuses to start when a live pid already holds it. A stale lock — dead pid — is reclaimed with a warning. This is what makes "a task can never start twice" true across two terminals, and it is the queue's job rather than the run loop's, since the queue is the module that could be corrupted by a second writer.
 
+The lock covers processes; `claimNext()`'s mutex covers the tasks inside one. Concurrency above one means several pipelines ask for work at the same moment, and the lock says nothing about two of them in the same process — which is why the transition and the choice of task are one operation rather than two calls a caller could interleave.
+
 ## What callers get back
 
 Plain data, never file handles or paths to internals:
 
 - `list()` → every task, parsed: id, path, title, status, `run` token, branch, pr, the body, and the `## Goal` / `## Done when` / `## Verify` sections, plus the refusal reason when invalid.
-- `next()` → the next `pending` valid task in filename order.
-- `claim(id)`, `complete(id, {branch, pr})`, `fail(id, {branch})`, `release(id)`, `retry(id)`.
+- `claimNext()` → **atomically** finds the next `pending` valid task in filename order and marks it `running`, returning it; `null` when the queue is empty. Atomic because concurrency is over tasks: two slots calling it at once must never receive the same task, so the search and the write happen under one in-process mutex. A separate `next()` + `claim()` pair would be exactly that race, so there is no such pair.
+- `complete(id, {branch, pr})`, `fail(id, {branch})`, `release(id)`, `retry(id)`.
 - A refusal list, for the end-of-run summary.
 
 Callers never open a task file: the body and its sections travel in these records, which is how `worker` gets a prompt to write and `verify` gets its command without either module knowing the format.
@@ -86,4 +88,4 @@ Callers never open a task file: the body and its sections travel in these record
 
 ## Testing
 
-The module is pure over a temp directory: transitions are assertions on file content, including body-preservation, unknown-key survival, atomicity under a simulated crash, lock contention, and stale-pid release. No git, no agent, no network — anything that needs those belongs to another module's tests.
+The module is pure over a temp directory: transitions are assertions on file content, including body-preservation, unknown-key survival, atomicity under a simulated crash, lock contention, stale-pid release, and — for concurrency — many `claimNext()` calls in flight returning distinct tasks, never the same one twice, and never a task that a refusal excluded.

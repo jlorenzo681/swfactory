@@ -44,7 +44,7 @@ The order is the contract; each step exists because running it later breaks some
 4. **Ignore repair.** `worktree.ensureIgnored()`.
 5. **Base.** `worktree.prepareBase()` → one fetch, one pinned sha. Failure → exit **2** with git's stderr verbatim, before anything is claimed.
 6. **Sweep.** Every `running` task whose pid is dead goes back to `pending`. This is the crash recovery, and it happens after the lock so two runs cannot sweep each other's claims.
-7. **Drain.** Before the first claim, `publish.preflight()` checks `gh` — not at startup, because a `run --retry` that finds nothing to drain must not need a pull-request tool. Then, while a slot is free and `queue.next()` yields a task: claim, then run the task pipeline below. `--once` stops after the first claim.
+7. **Drain.** Before the first claim, `publish.preflight()` checks `gh` — not at startup, because a `run --retry` that finds nothing to drain must not need a pull-request tool. Then, while a slot is free, `queue.claimNext()` returns a task already claimed, and the loop runs the task pipeline below. `--once` stops after the first claim.
 8. **Summary and exit.** Release the lock, print the summary, exit with the code below.
 
 Nothing is claimed before step 6, so a run never inherits a phantom claim; nothing is fetched after step 5, so every task in a run shares one base.
@@ -52,23 +52,23 @@ Nothing is claimed before step 6, so a run never inherits a phantom claim; nothi
 ### Task pipeline
 
 ```
-claim → worktree.create → worker.run → worktree.hasChanges
-      → verify → [one fix turn: worker.run → verify]
-      → worktree.commit → publish.push → publish.openPr → queue.complete
-      → worktree.remove                                   (always, on every path)
+queue.claimNext → worktree.create → worker.run → worktree.hasChanges
+               → verify.run → [one fix turn: worker.run → verify.run]
+               → worktree.commit → publish.push → publish.openPr → queue.complete
+               → worktree.remove                        (always, on every path)
 ```
 
 The effective verification command is resolved **once, here** — the task's `## Verify` section, else `config.verify` — and the same string goes to `worker` (for the prompt) and to `verify`. Neither module decides precedence, so they cannot disagree about what "the tests" means.
 
-- `no-changes` or `agent-failed` from the worker, a red verification after the fix turn, or a publish failure → park the attempt: `worktree.hasChanges` → `worktree.commit('wip: <title>')` → `queue.fail` → `worktree.remove({keepBranch})`, plus a report. The slot frees and the queue keeps draining (architecture invariant: a failure never stalls a run).
+- `no-changes` or `agent-failed` from the worker, a red verification after the fix turn, or a publish failure → park the attempt, in this order: `worktree.hasChanges` → `worktree.commit('wip: <title>')` → `worktree.diff` → report (written and printed) → `queue.fail` → `worktree.remove({keepBranch})`. The diff is taken *after* the commit, which is the only reason it shows anything; with nothing to commit the order collapses to report → `fail` → remove. The slot frees and the queue keeps draining (architecture invariant: a failure never stalls a run).
 - `worktree.remove` is in a `finally`, so a throw anywhere still cleans up; `keepBranch` is set when the branch holds the `wip:` commit or was pushed. A failure in `remove` itself is logged and does not change the task's outcome.
-- The pipeline is per task and shares no mutable state with a sibling task's pipeline. The run loop's only shared structure is the slot counter.
+- The pipelines share exactly two things: the slot counter, and the queue — whose `claimNext()` serializes itself, so two slots never take the same task even at concurrency above one.
 
 ## Ctrl-C
 
 The first `SIGINT` stops claiming and lets in-flight tasks finish normally — verified, committed, PR opened — then exits. An agent run costs tokens and time; discarding one to save a few seconds of waiting is a bad trade, and the tasks behind it are not going anywhere.
 
-A second `SIGINT` aborts the in-flight tasks: the agent's process group is killed, each affected task is released to `pending`, its worktree is removed, and the run exits 130. That is the same end state a crash produces, which is why the recovery sweep in step 6 is enough to cover both.
+A second `SIGINT` aborts the in-flight tasks, except the one step it cannot safely interrupt. The agent's and verification's process groups are killed, each affected task is released to `pending`, its worktree is removed, and the run exits 130 — the same end state a crash produces, which is why the recovery sweep in step 6 is enough to cover both. A task already past the agent, inside `commit`, `push` or `gh pr create`, finishes that step first: killing `git` mid-commit leaves an `index.lock` and a repository the sweep cannot repair, and `publish` has no timeout to wait out. A third `SIGINT` exits immediately with 130, leaving whatever git left behind to be cleaned up by hand — the escape hatch for a `push` wedged on a dead network.
 
 ## Terminal
 
