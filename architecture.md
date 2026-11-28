@@ -44,7 +44,7 @@ pending ──claim──▶ running ──verified, PR opened──▶ done
 - **Claim is atomic and happens first.** `pending → running` is written before the worktree exists, so a task can never be started twice, and a crash always leaves evidence of what was in flight.
 - **A failed task is parked, not retried.** `failed` tasks are skipped by `swfactory run`; `swfactory run --retry <id>` resets one to `pending`. The queue keeps draining through a failure.
 - **A failure parks the attempt, not just the report.** Changes left in a failing worktree are committed as `wip: <task title>` on the task's own branch before the worktree is removed, so the work is inspectable with one `git diff`. A `wip:` commit is never pushed: only verification earns a push.
-- **Recovery is a status sweep, not a journal.** A task in `running` whose recorded process is gone is reset to `pending` at the start of the next run. This is the mechanism behind the recoverability requirement in the goal doc, which is still unconfirmed there.
+- **Recovery is a status sweep, not a journal.** A task in `running` whose recorded process is gone is reset to `pending` at the start of the next run. This is the mechanism behind the goal doc's recoverability requirement: an interrupted task is abandoned, not judged, so it gets no report and no `wip:` commit.
 - **`status` reads the same files `run` writes** — it holds no state of its own, so it cannot disagree with a running factory.
 
 Status values are exactly `pending`, `running`, `failed`, and `done`. Opening the pull request is the last step inside `running`, not a state of its own — a task that stops before a PR exists can only be `failed` or back to `pending`.
@@ -122,6 +122,6 @@ The prompt travels as a file rather than as an argument: task bodies are long, a
 
 ## Concurrency
 
-`concurrency` defaults to 1. Parallel tasks are real but collide on ports, dev databases, and CPU, so opting in is the user's decision, not a default. The pool is a fixed set of in-flight tasks; a slot frees on completion, failure, or crash.
+`init` writes `concurrency = 1` and the config has no defaults, so the serial default is a written value you can see and change rather than an invisible fallback. Parallel tasks are real but collide on ports, dev databases, and CPU, so opting in is the user's decision. The pool is a fixed set of in-flight tasks; a slot frees on completion, failure, or crash.
 
 `SIGINT` stops claiming and lets in-flight tasks finish — verified, committed, PR opened — while a second `SIGINT` aborts them: the agent's process group is killed, the task is released to `pending`, and its worktree is removed, which is the same end state as a crash plus the next run's sweep.
