@@ -6,4 +6,5 @@ pub mod cli;
 pub mod config;
 pub mod plane;
 pub mod queue;
+pub mod worker;
 pub mod worktree;
