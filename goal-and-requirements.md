@@ -95,8 +95,7 @@ The smallest useful first build — each capability exists because a goal above 
 | Configuration | `swfactory.toml` | Hand-editable, reviewable in a diff, and adequate for six settings. |
 | Agent integration | A command template, e.g. `claude -p {prompt_file}` | Vendor-neutral by construction: a new agent is a config line, not a code change. |
 | Concurrency default | 1, raised in config | Parallel agents can collide on ports and databases, so the default is serial and opting in is the user's decision. |
-
-| Tests | `node:test`, no dev dependencies | The suite is plain functions over temp directories; a runner would be the only thing between this repo and zero dependencies beyond the TOML parser. |
+| Tests | `node:test`; no test framework | The suite is plain functions over temporary directories. The TypeScript compiler and Node's type definitions are the only dev dependencies, and a build step is what keeps the suite runnable on every supported Node rather than only where type stripping is switched on. |
 
 ## Alternatives Considered
 

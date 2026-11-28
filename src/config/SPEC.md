@@ -12,7 +12,7 @@ Owns `swfactory.toml`: reading it, validating it, and rendering it. One file for
 
 ## Boundary
 
-- **Allowed:** `node:fs`/`node:path`, and the TOML parser (the project's only runtime dependency).
+- **Allowed:** `node:fs`/`node:path`, and `smol-toml` — the project's only runtime dependency. It is chosen for zero transitive dependencies and for reporting syntax errors with a line and column, which the messages below depend on.
 - **Forbidden:** `git`, `gh`, the agent, task files, and every other module. It never inspects the repository to fill in a value: what the file says is what the run gets. `swfactory init` asks `worktree`/`cli` for the detected values and hands them to `render()`.
 - **Read-only at run time.** `load()` reads and validates; nothing in a run writes the file. `render()` exists for `init` and is called by nothing else.
 

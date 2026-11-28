@@ -25,7 +25,7 @@ swfactory run
   └── on failure: writes a report            (report)
 ```
 
-Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. The only runtime dependency is a TOML parser for `swfactory.toml`, and there are none at build or test time: `tsc` compiles and `node --test` runs the suite, both built into Node.
+Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. The only runtime dependency is a TOML parser for `swfactory.toml`; TypeScript and Node's type definitions are dev dependencies, so an installed package pulls one module and no framework. `tsc` builds and `node --test` runs the suite — no bundler, no transpiler chain, no test runner.
 
 ## Task lifecycle
 
@@ -66,7 +66,7 @@ This is a deliberate boundary, not a gap. A pause would force swfactory to hold 
 
 ## Modules
 
-Single npm package. Each module is a directory `src/<name>/` holding an `index.ts` and its own `SPEC.md`; `bin/swfactory.ts` is the only executable and does nothing but call `cli` and set the exit code, so argument parsing has exactly one home. Each module's tests sit beside it as `*.test.ts` and use `node:test` — a module is done when its Testing section exists as code.
+Single npm package. Each module is a directory `src/<name>/` holding an `index.ts` and its own `SPEC.md`; `bin/swfactory.ts` is the only executable and does nothing but call `cli` and set the exit code, so argument parsing has exactly one home. Each module's tests sit beside it as `*.test.ts` and use `node:test` — a module is done when its Testing section exists as code. `tsc` compiles `src/` and `bin/` into `dist/`, which is what the `bin` field points at and what `node --test` runs; the source is never executed directly, so nothing depends on Node's type stripping.
 
 | Module | Owns | Depends on |
 | --- | --- | --- |

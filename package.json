@@ -8,7 +8,9 @@
     "swfactory": "dist/bin/swfactory.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.test.js",
+    "!dist/**/*.test.js.map"
   ],
   "engines": {
     "node": ">=22"
