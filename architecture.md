@@ -73,7 +73,7 @@ Single npm package; each module is a directory with its own `SPEC.md` as it land
 | `cli` | Argument surface (`init`, `run`, `status`), exit codes, signal handling | everything below |
 | `config` | Reading, validating and rendering `swfactory.toml` | — |
 | `queue` | Task file discovery, parsing, validation, ordering, and every status transition | — |
-| `worktree` | `git worktree` lifecycle, branch naming, cleanup, the git mutex | — |
+| `worktree` | `git worktree` lifecycle, branch naming, cleanup, the git mutex, and the repository root | — |
 | `worker` | Prompt file assembly, spawning the agent command, timeout, log capture | — |
 | `verify` | Running the effective verification command in a worktree | — |
 | `publish` | Commit, push, `gh pr create` | worktree |
@@ -82,6 +82,8 @@ Single npm package; each module is a directory with its own `SPEC.md` as it land
 `config` is parsed once by `cli` and passed down as a plain value; no module reads files for configuration. `worktree` and `publish` share git; nothing else has edges into another leaf. The run loop lives in `cli` and is the only module that knows the whole sequence — it is deliberately the one place to read to understand a run.
 
 ## Directories
+
+Every path below is relative to the repository's git toplevel (`git rev-parse --show-toplevel`), so where you happen to run the command does not change what it acts on.
 
 ```
 .swfactory/

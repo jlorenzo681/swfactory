@@ -74,7 +74,7 @@ The smallest useful first build — each capability exists because a goal above 
 - **`swfactory run`** drains the pending queue, up to the configured concurrency, and gives each task its own worktree and branch.
 - **The worker contract** is prompt in, code out: the task file and the repository go to the configured agent command, and the edits it makes in the worktree are the result.
 - **Verification before review.** The configured test command runs in the task's worktree; only a task that passes is committed, pushed, and turned into a pull request.
-- **Failure reports.** A task that fails verification, or whose agent fails or times out, becomes `failed` with a report at `.swfactory/reports/<task>.md`; the queue keeps going.
+- **Failure reports.** A task that fails verification, or whose agent fails or times out, becomes `failed` with a report at `.swfactory/reports/<task>.md`, and `swfactory run --retry <id>` puts it back in the queue; the drain itself keeps going.
 - **A failed attempt is preserved, never published.** Whatever the agent changed is committed as `wip: <task title>` on the task's branch and left unpushed, so the work can be inspected and no failed task silently disappears.
 - **`swfactory status`** prints pending, running, failed, and done tasks with their elapsed time, pull request link, or report path.
 

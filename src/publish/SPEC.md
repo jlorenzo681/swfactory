@@ -18,7 +18,7 @@ Turns a verified worktree into a pull request. Everything irreversible in a run 
 
 ## Sequence
 
-1. **Preflight** — once per run, before draining: `gh --version` and `gh auth status`. Missing CLI or no auth stops the run with exit 2 and the command to run (`gh auth login`), because discovering it after an agent has spent twenty minutes is the worst possible time.
+1. **Preflight** — once per run, before the first claim but not at startup: `gh --version` and `gh auth status`. Missing CLI or no auth stops the run with exit 2 and the command to run (`gh auth login`), because discovering it after an agent has spent twenty minutes is the worst possible time — and a `run --retry` that finds nothing to drain never needs it.
 2. **Commit** — `worktree.commit()` with a message composed here: subject is the task title (frontmatter `title`, else the `#` heading, else the task id); body is one line, `Task: .swfactory/tasks/<task-id>.md`. No generated noise, no attribution trailer — the commit should read like something you would have written. This is the only commit that ships; the `wip:` commit a failed attempt leaves is composed by the run loop and never reaches this module.
 3. **Push** — `worktree.push(branch)` → `git push -u origin <branch>`. Never `--force`, never `--force-with-lease` (architecture invariant 3). A non-fast-forward rejection fails the task with git's message: it means a human pushed to that branch name, and that is not the factory's argument to win.
 4. **Open** — `gh pr create --base <base_branch> --head <branch> --title <title> --body-file <tmp>`.

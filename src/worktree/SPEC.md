@@ -36,6 +36,7 @@ Fresh names are not cosmetic: an earlier attempt's branch was pushed, a pull req
 
 | Call | Effect |
 | --- | --- |
+| `repoRoot()` | `git rev-parse --show-toplevel`. The anchor for every path in a run — `.swfactory/`, `swfactory.toml`, `.gitignore` — so running `swfactory status` in a subdirectory acts on the whole repository. Outside a git worktree this is the run's first and cheapest failure. |
 | `defaultBranch()` | `git symbolic-ref --short refs/remotes/origin/HEAD`, falling back to the current branch, then to `main`; used by `init` to write `base_branch`. A read only — this module still never resolves a base for a run. |
 | `prepareBase(remote, baseBranch)` | Fetch and resolve; returns the pinned sha. Called once per run. |
 | `ensureIgnored()` | Guarantees the `.swfactory/` paths are ignored, appending the missing block to `.gitignore`. Called once per run, before `prepareBase`. |
@@ -62,7 +63,7 @@ The commit itself is a plain `commit()`: this module has one commit path, and a 
 !.swfactory/tasks/
 ```
 
-Two lines rather than five: the wildcard covers whatever the directory grows later (`lock`, `prompts/`) and the single negation keeps the queue tracked, which is the one thing that must be committed. It never reorders, deduplicates or reformats what is already there, and it does not commit the change — the diff waits for the user, like every other write outside a worktree. `swfactory init` writes the same block, so most runs find nothing to repair.
+Two lines rather than five: the wildcard covers whatever the directory grows later (`lock`, `prompts/`) and the single negation keeps the queue tracked, which is the one thing that must be committed. A missing `.gitignore` is created. It never reorders, deduplicates or reformats what is already there, and it does not commit the change — the diff waits for the user, like every other write outside a worktree. `swfactory init` writes the same block, so most runs find nothing to repair.
 
 The one case it cannot repair is a `.swfactory/` path outside `tasks/` that is *already tracked* — force-added or committed by an earlier mistake. `git ls-files` on that path is then non-empty, and the run fails naming the paths it found, because un-tracking someone's committed files is not a decision a queue runner gets to make.
 

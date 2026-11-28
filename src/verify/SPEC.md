@@ -13,14 +13,14 @@ Runs the task's verification command and reports one bit: did it exit zero. It i
 ## Boundary
 
 - **Allowed:** `node:child_process`, `node:fs`/`node:path` for its log.
-- **Forbidden:** parsing the output for meaning, `git`, `gh`, the agent, task files, and every other module. In: worktree path, command string, timeout. Out: exit code, timeout flag, the last lines of output, the log path.
+- **Forbidden:** parsing the output for meaning, choosing a command, `git`, `gh`, the agent, task files, and every other module. In: worktree path, command string, timeout. Out: exit code, timeout flag, the last lines of output, the log path.
 - **It does not decide anything.** Whether a red verification earns one fix turn, and what a red one means for the task, belong to the run loop.
 
-## The effective command
+## The command
 
-Two sources, one precedence: a task's `## Verify` section if present, otherwise `verify` from `swfactory.toml`.
+The command arrives already resolved: the run loop picks the task's `## Verify` section if present, otherwise `verify` from `swfactory.toml`, and hands the same string to this module and to `worker`. Precedence is decided in one place for that reason — a prompt telling the agent to run one command while verification runs another is a failure nobody could reproduce.
 
-The section's content is used **verbatim** as a shell script — not its first line, not a bullet list, not re-joined. A task may therefore carry a multi-line check (`bun test src/settings && bun run lint`) without needing a second feature, and there is exactly one rule to remember: what is written there is what runs.
+Whatever arrives is used **verbatim** as a shell script — not its first line, not a bullet list, not re-joined. A task may therefore carry a multi-line check (`bun test src/settings && bun run lint`) without needing a second feature, and there is exactly one rule to remember: what is written there is what runs.
 
 Invoked as `sh -c <command>` with the worktree as the working directory and the user's environment, plus `SWFACTORY_TASK` and `SWFACTORY_WORKTREE`. Output appends to the task's single log, `.swfactory/logs/<task-id>.log`, under a `--- verify ---` separator (see [swfactory-worker](../worker/SPEC.md)) and streams to the terminal with the same `[<task-id>]` prefix as the agent's.
 
@@ -40,4 +40,4 @@ Verification is only as good as the command. A project whose test script is `ech
 
 ## Testing
 
-Fake commands in a temp directory, no real test runner required: exit 0 and exit 1, a command that prints and exits non-zero, timeout with a child that ignores `SIGTERM`, output captured and tailed correctly when it exceeds 50 lines, appending to the attempt's log under its own separator, task-section precedence over config, and a section containing shell metacharacters running as written rather than being split on whitespace.
+Fake commands in a temp directory, no real test runner required: exit 0 and exit 1, a command that prints and exits non-zero, timeout with a child that ignores `SIGTERM`, output captured and tailed correctly when it exceeds 50 lines, appending to the attempt's log under its own separator, and a multi-line command containing shell metacharacters running as written rather than being split on whitespace.

@@ -28,7 +28,7 @@ The reader is you, ten minutes or ten hours later, in a bad mood. Every report a
 
 1. **What happened** — outcome (`agent-failed`, `no-changes`, `verify-failed`, `publish-failed`), the task's duration, and one line of cause.
 2. **What the agent tried** — the last 50 non-empty lines of verification output (or the agent's, for `agent-failed`) and the log path for the rest.
-3. **Whether the work still exists** — the branch, whether it is kept locally (with its `wip:` commit) or was pushed, and the exact command to look at it (`git diff main...factory/001-add-dark-mode`).
+3. **Whether the work still exists** — the branch, whether it is kept locally (with its `wip:` commit) or was pushed, and the exact command to look at it (`git diff <base_branch>...factory/001-add-dark-mode`, with the run's real base branch substituted in, not a hardcoded `main`).
 4. **What is left to do** — one line, chosen by outcome, not generated prose: for `verify-failed`, "the tests fail on this branch; inspect, fix by hand, or rewrite the task"; for `publish-failed`, the exact `gh` command to finish.
 
 ```markdown
@@ -38,7 +38,7 @@ Ran 12m41s. Verification failed after one fix turn.
 
 - worktree: removed
 - branch:   factory/001-add-dark-mode  (kept locally, unpushed, holds a wip commit)
-- inspect:  `git diff main...factory/001-add-dark-mode`
+- inspect:  `git diff main...factory/001-add-dark-mode`   (base branch as configured)
 - verify:   `bun test` — exit 1
 - log:      `.swfactory/logs/001-add-dark-mode.log`
 

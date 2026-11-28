@@ -18,7 +18,7 @@ Owns `swfactory.toml`: reading it, validating it, and rendering it. One file for
 
 ## The file
 
-One file, `swfactory.toml`, at the repository root. No parent-directory search, no `~/.config`, no environment-variable overrides: a run is fully described by the repository it runs in, so a clone reproduces the same behaviour.
+One file, `swfactory.toml`, at the repository root — and the root is git's own answer (`git rev-parse --show-toplevel`, via `worktree.repoRoot()`), so a run from a subdirectory reads the same file a run from the root does. No directory walk, no `~/.config`, no environment-variable overrides: a run is fully described by the repository it runs in, so a clone reproduces the same behaviour.
 
 ```toml
 base_branch            = "main"
