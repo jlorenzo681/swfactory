@@ -4,9 +4,10 @@
 //! a configuration line rather than a code change.
 
 mod agent;
+mod ansi;
+mod log;
 pub mod prompt;
 
-use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -160,15 +161,22 @@ pub fn run(request: &Request, cancel: &Cancel, sink: &(dyn Fn(&str) + Sync)) -> 
     let prompt = prompt::write(request)?;
     let script = agent::substitute(request.command, &prompt, request.worktree);
     let prefix = format!("[{}] ", request.task_id);
-    let ring: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+    let transcript = Mutex::new(log::Transcript::open(
+        request.root,
+        request.task_id,
+        request.fix.is_some(),
+    ));
 
-    let on_line = |line: &str| {
-        {
-            let mut ring = ring.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if ring.len() == TAIL_LINES {
-                ring.pop_front();
-            }
-            ring.push_back(line.to_owned());
+    let on_line = |raw: &str| {
+        let line = ansi::strip(raw);
+        let warning = {
+            let mut transcript = transcript
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            transcript.push(&line)
+        };
+        if let Some(warning) = warning {
+            sink(&format!("{prefix}{warning}"));
         }
         sink(&format!("{prefix}{line}"));
     };
@@ -183,12 +191,10 @@ pub fn run(request: &Request, cancel: &Cancel, sink: &(dyn Fn(&str) + Sync)) -> 
         on_line: &on_line,
     });
 
-    let tail = ring
+    let tail = transcript
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .into_iter()
-        .collect::<Vec<String>>()
-        .join("\n");
+        .tail();
     Ok(Run {
         outcome,
         tail,

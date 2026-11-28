@@ -460,3 +460,115 @@ fn a_child_the_agent_leaves_behind_does_not_hold_the_turn_open() {
         started.elapsed()
     );
 }
+
+// ------------------------------------------------------------ the transcript
+
+/// Runs one turn with a fixed request and returns the lines the sink saw.
+fn transcript_turn(request: &Request, cancel: &Cancel) -> (Run, Vec<String>) {
+    let lines: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let sink = |line: &str| {
+        lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(line.to_owned());
+    };
+    let run = run(request, cancel, &sink).expect("run");
+    let lines = lines
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    (run, lines)
+}
+
+#[test]
+fn the_transcript_is_one_file_per_task_and_the_run_names_it() {
+    let fixture = Fixture::new("log");
+    let cancel = Cancel::new();
+    let script = agent_script(&fixture, "echo first\necho second >&2\n");
+
+    let (run, _) = turn_with(&fixture, &script.display().to_string(), 5, &cancel);
+
+    assert_eq!(run.log, fixture.root.join(".swfactory/logs/PROJ-1.log"));
+    assert_eq!(read(&run.log), "first\nsecond\n");
+}
+
+#[test]
+fn colour_codes_are_stripped_from_the_terminal_and_the_log() {
+    let fixture = Fixture::new("ansi");
+    let cancel = Cancel::new();
+    let script = agent_script(
+        &fixture,
+        "printf '\\033[31mred\\033[0m and \\033]0;a title\\007plain\\n'\n",
+    );
+
+    let (run, lines) = turn_with(&fixture, &script.display().to_string(), 5, &cancel);
+
+    assert_eq!(lines, vec!["[PROJ-1] red and plain"]);
+    assert_eq!(read(&run.log), "red and plain\n");
+}
+
+#[test]
+fn a_second_turn_appends_under_a_separator_and_keeps_the_first() {
+    let fixture = Fixture::new("fix-log");
+    let cancel = Cancel::new();
+    let script = agent_script(&fixture, "echo working\n");
+    let command = script.display().to_string();
+
+    let (first, _) = turn_with(&fixture, &command, 5, &cancel);
+    let fix = Fix {
+        command: "cargo test".to_owned(),
+        failure: Failure::Exited(1),
+        tail: "it broke".to_owned(),
+    };
+    let request = Request {
+        command: &command,
+        fix: Some(&fix),
+        ..fixture.request("Do the thing.\n")
+    };
+    let (second, _) = transcript_turn(&request, &cancel);
+
+    assert_eq!(second.log, first.log);
+    let transcript = read(&second.log);
+    assert_eq!(
+        transcript, "working\n\n--- fix turn ---\nworking\n",
+        "one task, one transcript, both turns in order"
+    );
+}
+
+#[test]
+fn a_log_that_cannot_be_written_warns_once_and_the_turn_still_runs() {
+    let fixture = Fixture::new("log-broken");
+    let cancel = Cancel::new();
+    let script = agent_script(&fixture, "echo one\necho two\necho three\n");
+    // A file where the log directory should be: nothing can be created below it.
+    std::fs::create_dir_all(fixture.root.join(".swfactory")).expect("dir");
+    std::fs::write(fixture.root.join(".swfactory/logs"), "not a directory").expect("file");
+
+    let (run, lines) = turn_with(&fixture, &script.display().to_string(), 5, &cancel);
+
+    assert_eq!(run.outcome, Outcome::Exited(0));
+    assert_eq!(run.tail, "one\ntwo\nthree");
+    assert_eq!(
+        lines.len(),
+        4,
+        "three lines of output and one warning: {lines:?}"
+    );
+    assert!(
+        lines[0].starts_with("[PROJ-1] could not write "),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], "[PROJ-1] one");
+}
+
+#[test]
+fn an_escape_sequence_is_removed_whole() {
+    assert_eq!(ansi::strip("plain"), "plain");
+    assert_eq!(ansi::strip("\u{1b}[1;32mgreen\u{1b}[0m text"), "green text");
+    assert_eq!(ansi::strip("\u{1b}[2Kline"), "line");
+    assert_eq!(ansi::strip("a\u{1b}]8;;http://x\u{7}b"), "ab");
+    assert_eq!(ansi::strip("a\u{1b}]0;title\u{1b}\\b"), "ab");
+    assert_eq!(ansi::strip("\u{1b}(Btext"), "text");
+    assert_eq!(ansi::strip("trailing\u{1b}"), "trailing");
+    assert_eq!(ansi::strip("trailing\u{1b}["), "trailing");
+    assert_eq!(ansi::strip("[not an escape]"), "[not an escape]");
+    assert_eq!(ansi::strip("é\u{1b}[0mé"), "éé");
+}
