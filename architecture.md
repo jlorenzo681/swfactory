@@ -25,7 +25,14 @@ swfactory run
   └── on failure: writes a report            (report)
 ```
 
-Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. Three third-party crates, each justified by a requirement rather than convenience — a TOML parser that keeps source spans (so an unknown key can be named with its line), a signal handler (the two-`SIGINT` contract is behaviour, and a hand-rolled `sigaction` is unsafe code where a mistake loses work), and `libc` for killing process groups. Everything else is the standard library: threads for concurrency, hand-written argument parsing, no error framework and no async runtime. `cargo build` produces one static binary and `cargo test` runs the suite.
+Two more commands sit outside that pipeline and touch nothing in it: `swfactory plane pull` mirrors a
+Plane project's Todo group into `.swfactory/tasks/`, and `swfactory plane push` moves the board to match
+the queue. They are a **source adapter, not a runtime dependency** — `run` does not link to `plane` at
+all, so the module graph, rather than discipline, is what guarantees that a Plane outage cannot stop a
+drain and that a run needs no network. Because the mirror is a directory of files, every sync is
+reviewable in a `git diff` before anything runs, and the board is also the only dashboard there is.
+
+Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. Three third-party crates, each justified by a requirement rather than convenience — a TOML parser that keeps source spans (so an unknown key can be named with its line), a signal handler (the two-`SIGINT` contract is behaviour, and a hand-rolled `sigaction` is unsafe code where a mistake loses work), and `libc` for killing process groups. Everything else is the standard library: threads for concurrency, hand-written argument parsing, no error framework and no async runtime. `plane` adds no crate either — Plane's JSON is four documented response shapes, so it is read by a hand-written parser, and HTTP is one `curl` process per request, a fourth external binary beside `git`, `gh` and the agent. The token lives in an environment variable the config names, reaches `curl` on stdin rather than `argv`, and is never written anywhere. `cargo build` produces one static binary and `cargo test` runs the suite.
 
 ## Task lifecycle
 
@@ -70,7 +77,7 @@ Single crate, one binary. Each module is a directory `src/<name>/` holding a `mo
 
 | Module | Owns | Depends on |
 | --- | --- | --- |
-| `cli` | Argument surface (`init`, `run`, `status`), exit codes, signal handling | everything below |
+| `cli` | Argument surface (`init`, `run`, `status`, `plane pull`, `plane push`), exit codes, signal handling | everything below |
 | `config` | Reading, validating and rendering `swfactory.toml` | — |
 | `queue` | Task file discovery, parsing, validation, ordering, and every status transition | — |
 | `worktree` | `git worktree` lifecycle, branch naming, cleanup, the git mutex, and the repository root | — |
@@ -78,8 +85,9 @@ Single crate, one binary. Each module is a directory `src/<name>/` holding a `mo
 | `verify` | Running the effective verification command in a worktree | — |
 | `publish` | Commit, push, `gh pr create` | worktree |
 | `report` | Failure reports | — |
+| `plane` | Mirroring a Plane project into the queue and back onto the board; the JSON reader and the HTML-to-markdown projection | `config`, `queue` |
 
-`config` is parsed once by `cli` and passed down as a plain value; no module reads files for configuration. `worktree` and `publish` share git; nothing else has edges into another leaf. The run loop lives in `cli` and is the only module that knows the whole sequence — it is deliberately the one place to read to understand a run.
+`config` is parsed once by `cli` and passed down as a plain value; no module reads files for configuration. `plane` is the one module that is deliberately not on the run path: `cli` calls it for the two `plane` subcommands and nothing calls it during a drain. `worktree` and `publish` share git; nothing else has edges into another leaf. The run loop lives in `cli` and is the only module that knows the whole sequence — it is deliberately the one place to read to understand a run.
 
 This tree, a run's pipeline and a task's lifecycle are drawn in [`docs/`](docs/README.md). The diagrams are orientation aids; this file and the module specs are the record.
 
@@ -114,6 +122,12 @@ verify_timeout_minutes = 10
 [worker]
 command         = "claude -p {prompt_file}"   # or codex, pi, your own script
 timeout_minutes = 30
+
+[plane]                                       # optional, only for `plane pull`/`plane push`
+url       = "https://api.plane.so"            # or your self-hosted instance
+workspace = "acme"
+project   = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+token_env = "PLANE_API_KEY"                   # the variable's name, never the token
 ```
 
 `{prompt_file}` and `{worktree}` are the only substitutions; what goes into the prompt is [swfactory-worker](src/worker/SPEC.md)'s business.
@@ -122,7 +136,7 @@ The prompt travels as a file rather than as an argument: task bodies are long, a
 
 ## Configuration
 
-`swfactory.toml` is committed alongside `tasks/`, so a clone knows how to run itself. `swfactory init` writes it with a detected verify command and a commented worker block; an existing file is never overwritten.
+`swfactory.toml` is committed alongside `tasks/`, so a clone knows how to run itself. Nothing a run needs lives in a `[plane]` table, which is why the table is optional and a repository without a board never sees a word about it. `swfactory init` writes it with a detected verify command and a commented worker block; an existing file is never overwritten.
 
 ## Concurrency
 

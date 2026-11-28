@@ -13,6 +13,8 @@ A task queue in your repo, drained by coding agents that open pull requests.
 
 swfactory is a command-line tool that turns a repository's task queue into pull requests. You write task files under `.swfactory/tasks/`, each carrying a goal and its acceptance criteria. `swfactory run` takes the pending ones, gives each its own git worktree and branch, hands it to whichever coding agent CLI you have configured, verifies the result, and pushes it as a GitHub pull request. `swfactory status` shows where everything stands.
 
+A team that already plans in Plane does not retype its tickets: `swfactory plane pull` turns a project's Todo group into task files, and `swfactory plane push` moves the board to match what happened, so the board is where the work is read without swfactory drawing anything.
+
 It replaces the loop people currently do by hand around a coding agent: create a branch, prompt the agent, run the tests, commit, push, open the PR — one task at a time, with a person as the scheduler.
 
 swfactory is deliberately small. The tool *is* the queue: no daemon, no dashboard, no containers, no service to keep running. Large neighbours exist (see Alternatives Considered) and are the right choice for a team running a pipeline; swfactory is for someone who wants to read the whole thing before letting it touch their repository.
@@ -53,7 +55,7 @@ Priya has four small tasks: a dark-mode toggle, a 500 on upload, a rename in the
 - **Hosted or cloud execution.** swfactory runs on the user's machine, with the user's credentials. There is no server component.
 - **Code hosts beyond GitHub.** Other hosts are out of scope for this product build, not merely deferred.
 - **A built-in agent.** swfactory never calls a model API itself; it drives an external agent CLI. Owning the edit loop is a different product.
-- **A graphical interface.** The terminal `status` command is the whole of the visibility surface.
+- **A graphical interface.** swfactory draws no view of its own: `swfactory status` prints, and a board it mirrors is that board's interface, not swfactory's.
 - **Multi-repo orchestration.** One repository and one configuration per running factory.
 - **An always-on service.** swfactory runs when you invoke it and exits when the queue is empty. No daemon, no scheduler, no background process.
 - **A post-pull-request pipeline.** No CI watching, no auto-fixing of failures, no handling of review comments, no auto-merge. The pull request is handed to a human and swfactory's job is over.
@@ -67,7 +69,7 @@ Priya has four small tasks: a dark-mode toggle, a 500 on upload, a rename in the
 
 ## Capabilities
 
-The smallest useful first build — each capability exists because a goal above fails without it.
+Each capability exists because a goal above fails without it; nothing else is in the product.
 
 - **`swfactory init`** writes `.swfactory/` and `swfactory.toml` holding the worker command, the test command, the concurrency limit, the base branch, and the timeouts.
 - **Task files** are markdown under `.swfactory/tasks/`, one per task, and must contain a `## Goal` and a `## Done when` section. A task missing either is refused with a message naming what is absent.
@@ -77,6 +79,7 @@ The smallest useful first build — each capability exists because a goal above 
 - **Failure reports.** A task that fails verification, or whose agent fails or times out, becomes `failed` with a report at `.swfactory/reports/<task>.md`, and `swfactory run --retry <id>` puts it back in the queue; the drain itself keeps going.
 - **A failed attempt is preserved, never published.** Whatever the agent changed is committed as `wip: <task title>` on the task's branch and left unpushed, so the work can be inspected and no failed task silently disappears.
 - **`swfactory status`** prints pending, running, failed, and done tasks with their elapsed time, pull request link, or report path.
+- **A board mirror.** `swfactory plane pull` turns every work item in a Plane project's Todo group into a task file, and `swfactory plane push` moves the board to match the queue — finished items to Done with their pull request link, failed ones back to Todo. It is a source adapter, not a dependency: `run` never talks to Plane, so a sync is reviewable as a `git diff` and an outage at the board cannot stop a drain. A ticket is imported only when its description carries the same `Goal` and `Done when` sections a task file does; anything else is reported and left alone.
 
 ## Non-Functional Requirements
 
@@ -92,10 +95,11 @@ The smallest useful first build — each capability exists because a goal above 
 | Language / runtime | Rust, compiled to a static binary | No runtime to install and no version floor for users; three crates chosen against a written-down budget instead of a framework stack. Installs from a release artifact, `cargo install`, or a package manager. |
 | Isolation | `git worktree`, one per task | Cheap real isolation with no containers or daemons. |
 | Pull requests | `gh` CLI | Uses the user's existing authentication; no app registration or token handling. |
-| Configuration | `swfactory.toml` | Hand-editable, reviewable in a diff, and adequate for six settings. |
+| Configuration | `swfactory.toml` | Hand-editable, reviewable in a diff, and adequate for six settings plus an optional four for the board. |
 | Agent integration | A command template, e.g. `claude -p {prompt_file}` | Vendor-neutral by construction: a new agent is a config line, not a code change. |
 | Concurrency default | 1, raised in config | Parallel agents can collide on ports and databases, so the default is serial and opting in is the user's decision. |
-| Tests | `cargo test`; no test framework | Unit tests live inline beside the code and cross-module behaviour drives the compiled binary against a temporary git repository with a fake agent. The standard library is the only test dependency. |
+| Board | Plane's REST v2 API, through `curl` | One adapter rather than an integration platform: the token comes from an environment variable the config names, the JSON is read by hand, and no crate was added for either. |
+| Tests | `cargo test`; no test framework | Unit tests live inline beside the code and cross-module behaviour drives the compiled binary against a temporary git repository with a fake agent, and against a stand-in Plane on a loopback port. The standard library is the only test dependency. |
 
 ## Alternatives Considered
 

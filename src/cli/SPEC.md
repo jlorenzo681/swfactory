@@ -19,10 +19,28 @@ The command surface and the run loop. It owns argument parsing, the order in whi
 ## Commands
 
 ```
-swfactory init      detect a verify command, write swfactory.toml and .swfactory/, repair .gitignore
-swfactory run       drain the queue       [--once] [--retry <task-id>]
-swfactory status    print the queue       (read-only, always exit 0)
+swfactory init         detect a verify command, write swfactory.toml and .swfactory/, repair .gitignore
+swfactory run          drain the queue       [--once] [--retry <task-id>]
+swfactory status       print the queue       (read-only, always exit 0)
+swfactory plane pull   mirror the board's Todo group  [--force <task-id>]
+swfactory plane push   move the board to match the queue
 ```
+
+## `plane pull` and `plane push`
+
+Both are thin: find the repository root, load the config, call
+[swfactory-plane](../plane/SPEC.md), print the report's one-line summary to stderr and exit with its
+code. All the work — and every decision about the board — belongs to that module; `cli` contributes only
+the root and the option parsing (`--force` with no value and an unknown option are both exit 2).
+
+They are **separate commands rather than steps of `run`** on purpose: `run` never links to `plane`, so a
+Plane outage cannot stop a drain. A repository with no `[plane]` table gets
+`swfactory.toml has no [plane] table, so there is nothing to connect to` and exit 2 — an answer about
+this repository, not a broken configuration. Their exit codes are the ones below, read for a sync rather
+than for a drain: `0` everything dealt with, `1` something refused or unmatched, `2` nothing attempted.
+
+The root lookup these two need (`git rev-parse --show-toplevel`) is a local function here until
+[swfactory-worktree](../worktree/SPEC.md) lands and owns it.
 
 That is the whole surface. Anything not listed is not a hidden flag: a new command is a product decision, and the goal doc's capabilities are the list.
 
@@ -76,6 +94,8 @@ Two streams, one rule: **stdout carries the answer, stderr carries the noise.** 
 
 - Task output arrives pre-prefixed from `worker` as `[<task-id>] …`; the loop adds only its own status lines and never interleaves a partial line.
 - `status` prints one line per task: id, status, and then whichever of the three applies — the elapsed time for `running` (from the claim token's timestamp, the only clock the factory has), the PR link for `done`, the report path for `failed`.
+- `plane pull`/`plane push` print one line per item to stdout (`PROJ-118  created`) and the count to
+  stderr, so the per-item answer is pipeable and the summary is not part of it.
 - The summary is one block: counts (`done`, `failed`, refused), a line per pull request, and a path per failure report. The refusal list names the file and what was missing.
 - Colour is used only for status words and is disabled when stdout is not a TTY or `NO_COLOR` is set.
 
