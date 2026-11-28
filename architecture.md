@@ -1,0 +1,122 @@
+---
+id: swfactory-architecture
+type: architecture-design
+title: swfactory architecture
+status: active
+parent: swfactory
+---
+
+# swfactory architecture
+
+One short-lived Node process that reads a task queue, drives external agent CLIs through git worktrees, and hands the results to a human as pull requests. Its shape is chosen to keep the whole tool auditable in one sitting (see [swfactory](goal-and-requirements.md)).
+
+## Topology
+
+swfactory is a single command-line process. It owns no service, opens no socket, and exits when the queue is empty. Everything it orchestrates is an external binary the user already has: `git`, `gh`, and whichever agent CLI the configuration names.
+
+```
+swfactory run
+  ├── reads .swfactory/tasks/*.md            (queue)
+  ├── claims pending tasks up to N           (queue)
+  ├── git worktree add + branch per task     (worktree)
+  ├── spawns the agent command per task      (worker)   → child process, black box
+  ├── runs the verification command          (verify)   → child process in the worktree
+  ├── commit → push → gh pr create           (publish)  → pull request
+  └── on failure: writes a report            (report)
+```
+
+Three external processes, no library bindings: a git library would be a runtime dependency and a second source of truth about the repository; `gh` carries the user's authentication so swfactory stores no tokens. The only runtime dependency is a TOML parser for `swfactory.toml`.
+
+## Task lifecycle
+
+Every task file is a small state machine, stored in its own frontmatter. The `queue` module is the only writer of those files.
+
+```
+pending ──claim──▶ running ──verified, PR opened──▶ done
+                       │
+                       ├──verification red──▶ running (one fix turn)
+                       │                          │
+                       └──agent or fix failed─────┴──▶ failed  (+ report)
+                       │
+                       └──process died──▶ pending  (recovered on next run)
+```
+
+- **Claim is atomic and happens first.** `pending → running` is written before the worktree exists, so a task can never be started twice, and a crash always leaves evidence of what was in flight.
+- **A failed task is parked, not retried.** `failed` tasks are skipped by `swfactory run`; `swfactory run --retry <id>` resets one to `pending`. The queue keeps draining through a failure.
+- **Recovery is a status sweep, not a journal.** A task in `running` whose recorded process is gone is reset to `pending` at the start of the next run. This is the mechanism behind the recoverability requirement in the goal doc, which is still unconfirmed there.
+- **`status` reads the same files `run` writes** — it holds no state of its own, so it cannot disagree with a running factory.
+
+Status values are exactly `pending`, `running`, `failed`, and `done`. Opening the pull request is the last step inside `running`, not a state of its own — a task that stops before a PR exists can only be `failed` or back to `pending`.
+
+## Invariants
+
+1. **The user's checkout is never touched — except for `.swfactory/tasks/`.** No commit, checkout, reset, or staging in the main working tree; no writes to source files. The only writes are the atomic frontmatter transitions on task files (write temp file, rename). Uncommitted work in the main checkout is irrelevant to the factory, because worktrees are created from the base branch's commit, not from the working tree.
+2. **Only verified work reaches a pull request.** Commit, push, and `gh pr create` happen only after the task's verification command exits zero in its worktree.
+3. **Nothing is pushed to the base branch, and nothing is force-pushed.** A task owns exactly one branch, `factory/<task-id>`, created from the base branch.
+4. **A task's edits exist only inside its own worktree.** Failure, interruption, and completion all remove that worktree; a branch outlives a failed task only if it was pushed.
+5. **The worker is opaque.** swfactory passes a prompt file and a worktree, and reads only the exit code and the worktree's diff — never the agent's prose. This is what keeps it vendor-neutral.
+6. **Git mutations are serialized.** Worktree create/remove and commit go through one queue, because concurrent `git` writes in one repository contend on `index.lock`. Concurrency is over tasks, not over git.
+
+## Human in the loop
+
+The factory has exactly one checkpoint: the pull request. You write the task file, the run is unattended, and you review the diff afterwards. Nothing in the process waits for a person — no plan approval, no approve-before-push, no mid-task question channel.
+
+This is a deliberate boundary, not a gap. A pause would force swfactory to hold a resumable session (kept worktrees, an unanswered-question state, a way to reattach a terminal) which is a daemon by another name, and would make `swfactory run` useless as a thing you start and leave. The failure path is the answer to uncertainty instead: when the agent cannot do the task, the task parks with a report and you decide after the fact.
+
+## Modules
+
+Single npm package; each module is a directory with its own `SPEC.md` as it lands.
+
+| Module | Owns | Depends on |
+| --- | --- | --- |
+| `cli` | Argument surface (`init`, `run`, `status`), exit codes, signal handling | everything below |
+| `config` | Reading and validating `swfactory.toml` | — |
+| `queue` | Task file discovery, parsing, validation, ordering, and every status transition | — |
+| `worktree` | `git worktree` lifecycle, branch naming, cleanup, the git mutex | — |
+| `worker` | Prompt file assembly, spawning the agent command, timeout, log capture | — |
+| `verify` | Running the effective verification command in a worktree | — |
+| `publish` | Commit, push, `gh pr create` | worktree |
+| `report` | Failure reports and the end-of-run summary | — |
+
+`config` is parsed once by `cli` and passed down as a plain value; no module reads files for configuration. `worktree` and `publish` share git; nothing else has edges into another leaf. The run loop lives in `cli` and is the only module that knows the whole sequence — it is deliberately the one place to read to understand a run.
+
+## Directories
+
+```
+.swfactory/
+  tasks/<id>.md     committed — the queue, one state machine per file
+  worktrees/<id>/   gitignored — one per running task
+  reports/<id>.md   gitignored — failure reports
+  logs/<id>.log     gitignored — raw agent and verification output
+```
+
+Committing `tasks/` is the point: the backlog and its history live in the repository and travel with it. The rest is disposable and must survive deletion — a report's content is also printed to the terminal at failure time.
+
+## Worker contract
+
+The configuration names a command template; swfactory substitutes two placeholders and spawns it with `sh -c` in the task's worktree:
+
+```toml
+base_branch = "main"
+concurrency  = 1
+verify       = "bun test"          # a task's `## Verify` section overrides it
+
+[worker]
+command         = "claude -p {prompt_file}"   # or codex, pi, your own script
+timeout_minutes = 30
+```
+
+- `{prompt_file}` — a generated markdown file holding the task body, the branch, and the instruction to implement and verify.
+- `{worktree}` — the absolute path the agent must work in.
+
+The prompt travels as a file rather than as an argument: task bodies are long, and quoting arbitrary markdown through a shell template is a bug factory.
+
+## Configuration
+
+`swfactory.toml` is committed alongside `tasks/`, so a clone knows how to run itself. `swfactory init` writes it with a detected verify command and a commented worker block; an existing file is never overwritten.
+
+## Concurrency
+
+`concurrency` defaults to 1. Parallel tasks are real but collide on ports, dev databases, and CPU, so opting in is the user's decision, not a default. The pool is a fixed set of in-flight tasks; a slot frees on completion, failure, or crash.
+
+`SIGINT` stops claiming, gives in-flight agents a short grace period, resets their tasks to `pending`, and removes their worktrees — the same end state as a crash plus the next run's sweep.
