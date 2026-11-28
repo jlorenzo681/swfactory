@@ -39,8 +39,8 @@ Plane outage cannot stop a drain. A repository with no `[plane]` table gets
 this repository, not a broken configuration. Their exit codes are the ones below, read for a sync rather
 than for a drain: `0` everything dealt with, `1` something refused or unmatched, `2` nothing attempted.
 
-The root lookup these two need (`git rev-parse --show-toplevel`) is a local function here until
-[swfactory-worktree](../worktree/SPEC.md) lands and owns it.
+The root lookup both need belongs to [swfactory-worktree](../worktree/SPEC.md), which owns every `git`
+call; `cli` reaches it through `worktree::repoRoot()` and never runs `git` itself.
 
 That is the whole surface. Anything not listed is not a hidden flag: a new command is a product decision, and the goal doc's capabilities are the list.
 
@@ -78,8 +78,8 @@ queue.claimNext → worktree.create → worker.run → worktree.hasChanges
 
 The effective verification command is resolved **once, here** — the task's `## Verify` section, else `config.verify` — and the same string goes to `worker` (for the prompt) and to `verify`. Neither module decides precedence, so they cannot disagree about what "the tests" means.
 
-- `no-changes` or `agent-failed` from the worker, a red verification after the fix turn, or a publish failure → park the attempt, in this order: `worktree.hasChanges` → `worktree.commit('wip: <title>')` → `worktree.diff` → report (written and printed) → `queue.fail` → `worktree.remove({keepBranch})`. The diff is taken *after* the commit, which is the only reason it shows anything; with nothing to commit the order collapses to report → `fail` → remove. The slot frees and the queue keeps draining (architecture invariant: a failure never stalls a run).
-- `worktree.remove` is in a `finally`, so a throw anywhere still cleans up; `keepBranch` is set when the branch holds the `wip:` commit or was pushed. A failure in `remove` itself is logged and does not change the task's outcome.
+- `no-changes` or `agent-failed` from the worker, a red verification after the fix turn, or a publish failure → park the attempt, in this order: `worktree.hasChanges` → `worktree.commit('wip: <title>')` → `worktree.diff` → report (written and printed) → `queue.fail` → `worktree.remove(path, branch, keepBranch)`. The diff is taken *after* the commit, which is the only reason it shows anything; with nothing to commit the order collapses to report → `fail` → remove. The slot frees and the queue keeps draining (architecture invariant: a failure never stalls a run).
+- `worktree.remove` is in a `finally`, so a throw anywhere still cleans up. The caller states the branch and `keepBranch`, since only it knows whether the branch was pushed; `keepBranch` is set when the branch holds the `wip:` commit or reached the remote. A failure in `remove` itself is logged and does not change the task's outcome.
 - The pipelines share exactly two things: the slot counter, and the queue — whose `claimNext()` serializes itself, so two slots never take the same task even at concurrency above one.
 
 ## Ctrl-C

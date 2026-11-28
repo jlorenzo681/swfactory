@@ -57,7 +57,7 @@ theme.test.ts:
 
 ## The diff
 
-The patch is included — up to 300 lines, then a truncation notice naming the branch. The stat is always complete and the patch is the readable part of the attempt; beyond the cap, the kept branch holds the rest, which is why a failed attempt is committed before its worktree goes away. A report that silently omitted an 800-line diff would be worse than one that says it did.
+The patch is rendered as it arrives, cut or whole. The cut is not this module's decision: `worktree.diff()` owns `DIFF_LINES` and emits the truncation notice naming the branch, so the report has no second copy of the number and no second place to fall out of step with the diff a user sees in a terminal. The stat is always complete — beyond the cap, the kept branch holds the rest, which is why a failed attempt is committed before its worktree goes away. A report that silently omitted an 800-line diff would be worse than one that says it did.
 
 With no branch and no diff (`no-changes`, or an agent that never started) the whole `## Diff` section is omitted, not written empty. An empty section reads as "the diff was too big to show", which would be a lie.
 
@@ -69,4 +69,4 @@ With no branch and no diff (`no-changes`, or an agent that never started) the wh
 
 ## Testing
 
-Golden-file tests per outcome, plus: a 400-line diff truncating with the right notice, an empty diff rendering no Diff section, the inspect command matching the branch that was kept, and the printed terminal form being the same content as the file rather than a second rendering path.
+Golden-file tests per outcome, plus: a truncated patch rendering with the notice it arrived with, an empty diff rendering no Diff section, the inspect command matching the branch that was kept, and the printed terminal form being the same content as the file rather than a second rendering path.

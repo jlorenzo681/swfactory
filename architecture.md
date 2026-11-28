@@ -63,7 +63,7 @@ Status values are exactly `pending`, `running`, `failed`, and `done`. Opening th
 3. **Nothing is pushed to the base branch, and nothing is force-pushed.** A task owns exactly one branch, `factory/<task-id>`, created from the base branch.
 4. **A task's work lives in its worktree or its branch, never in the main checkout.** The worktree is removed on every exit path. A failed attempt survives as a `wip:` commit on an unpushed branch; a successful one as a pushed branch and a pull request.
 5. **The worker is opaque.** swfactory passes a prompt file and a worktree, and reads only the exit code and the worktree's diff — never the agent's prose. This is what keeps it vendor-neutral.
-6. **Git mutations are serialized.** Worktree create/remove and commit go through one queue, because concurrent `git` writes in one repository contend on `index.lock`. Concurrency is over tasks, not over git — and the same holds for the queue: claiming a task and choosing it are one atomic operation, so two slots never pick the same one.
+6. **Git mutations are serialized.** Every `git` call goes through one mutex, so a run has at most one `git` in flight. Git already isolates most of this — a worktree carries its own index, and concurrent `worktree add`s were measured to succeed unserialized — so the lock is not a correctness claim about git: it guards the parts git shares (`FETCH_HEAD`, ref updates, `worktree prune`) and makes a failure attributable to the call that caused it rather than to a race. Concurrency is over tasks, not over git — and the same holds for the queue: claiming a task and choosing it are one atomic operation, so two slots never pick the same one.
 
 ## Human in the loop
 
