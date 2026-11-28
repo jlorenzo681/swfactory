@@ -12,14 +12,28 @@ pub const FILE_NAME: &str = "swfactory.toml";
 
 /// Every key path the file may hold. Used to walk it and to suggest a
 /// spelling correction, so the two can never disagree.
-const KNOWN_PATHS: [&str; 7] = [
+const KNOWN_PATHS: [&str; 12] = [
     "base_branch",
     "concurrency",
+    "plane",
+    "plane.project",
+    "plane.token_env",
+    "plane.url",
+    "plane.workspace",
     "verify",
     "verify_timeout_minutes",
     "worker",
     "worker.command",
     "worker.timeout_minutes",
+];
+
+/// The keys the optional `[plane]` table must hold once it exists. A repository
+/// with no table has no Plane commands, which is not a problem to report.
+const PLANE_KEYS: [&str; 4] = [
+    "plane.project",
+    "plane.token_env",
+    "plane.url",
+    "plane.workspace",
 ];
 
 /// The required keys, in the order a missing one is reported.
@@ -39,12 +53,24 @@ pub struct Config {
     pub verify: String,
     pub verify_timeout_minutes: u64,
     pub worker: Worker,
+    /// Present only in a repository that mirrors a Plane project.
+    pub plane: Option<Plane>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worker {
     pub command: String,
     pub timeout_minutes: u64,
+}
+
+/// Where the briefs come from. The token is not here: the table names the
+/// environment variable it is read from, so the file stays committable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plane {
+    pub url: String,
+    pub workspace: String,
+    pub project: String,
+    pub token_env: String,
 }
 
 /// Every problem found in one reading of the file, in source order, with the
@@ -187,6 +213,21 @@ pub fn render(values: &InitValues) -> String {
             );
         }
     }
+
+    // Never detected: a Plane project is a choice, and a run does not need one.
+    // The block stays commented so the first `plane` command says what to fill
+    // in, and a repository that does not use Plane is not handed a broken table.
+    out.push_str(
+        "\n# Optional: mirror a Plane project's Todo group into .swfactory/tasks/\n\
+         # and send finished items back. Without this table the plane commands\n\
+         # say so and exit 2. The token is read from the environment variable\n\
+         # named here and never stored in this file.\n\
+         # [plane]\n\
+         # url       = \"https://api.plane.so\"\n\
+         # workspace = \"my-workspace\"\n\
+         # project   = \"PROJ\"\n\
+         # token_env = \"PLANE_API_KEY\"\n",
+    );
     out
 }
 
@@ -245,6 +286,10 @@ struct Raw {
     verify_timeout_minutes: Option<u64>,
     worker_command: Option<String>,
     worker_timeout_minutes: Option<u64>,
+    plane_url: Option<String>,
+    plane_workspace: Option<String>,
+    plane_project: Option<String>,
+    plane_token_env: Option<String>,
 }
 
 struct Walk<'a> {
@@ -304,6 +349,28 @@ impl<'a> Walk<'a> {
                 "worker.timeout_minutes" => {
                     self.raw.worker_timeout_minutes = self.minutes(&path, item, &key);
                 }
+                "plane" => match item.as_table_like() {
+                    Some(inner) => self.examine(inner, "plane"),
+                    None => {
+                        // Same reasoning as `worker`: the four missing keys would
+                        // bury the one real problem.
+                        self.seen.extend(PLANE_KEYS);
+                        self.messages
+                            .push(format!("{key}: plane must be a table, got {}", kind(item)));
+                    }
+                },
+                "plane.url" => {
+                    self.raw.plane_url = self.plane_url(item, &key);
+                }
+                "plane.workspace" => {
+                    self.raw.plane_workspace = self.slug("plane.workspace", item, &key);
+                }
+                "plane.project" => {
+                    self.raw.plane_project = self.slug("plane.project", item, &key);
+                }
+                "plane.token_env" => {
+                    self.raw.plane_token_env = self.token_env(item, &key);
+                }
                 unknown => self.unknown(unknown, &key),
             }
         }
@@ -317,6 +384,17 @@ impl<'a> Walk<'a> {
             }
         }
 
+        // The Plane table is optional as a whole; its keys are not optional
+        // within it. `plane` itself is only seen when the table is written.
+        if self.seen.contains(&"plane") {
+            for path in PLANE_KEYS {
+                if !self.seen.contains(&path) {
+                    self.messages
+                        .push(format!("{FILE_NAME}: missing required key \"{path}\""));
+                }
+            }
+        }
+
         if !self.messages.is_empty() {
             return Err(Error {
                 messages: self.messages,
@@ -324,6 +402,17 @@ impl<'a> Walk<'a> {
         }
 
         let raw = self.raw;
+        let plane = if self.seen.contains(&"plane") {
+            Some(Plane {
+                url: raw.plane_url.expect("checked present and valid"),
+                workspace: raw.plane_workspace.expect("checked present and valid"),
+                project: raw.plane_project.expect("checked present and valid"),
+                token_env: raw.plane_token_env.expect("checked present and valid"),
+            })
+        } else {
+            None
+        };
+
         Ok(Config {
             base_branch: raw.base_branch.expect("checked present and valid"),
             concurrency: raw.concurrency.expect("checked present and valid"),
@@ -337,6 +426,7 @@ impl<'a> Walk<'a> {
                     .worker_timeout_minutes
                     .expect("checked present and valid"),
             },
+            plane,
         })
     }
 
@@ -437,6 +527,59 @@ impl<'a> Walk<'a> {
         } else {
             self.raw.worker_command = Some(value);
         }
+    }
+
+    fn plane_url(&mut self, item: &Item, key: &str) -> Option<String> {
+        let value = self.string("plane.url", item, key)?;
+        if value.trim().is_empty() {
+            self.problem(format!("{key}: plane.url must not be empty"));
+        } else if value.contains(char::is_whitespace) {
+            self.problem(format!(
+                "{key}: plane.url must not contain whitespace, got \"{value}\""
+            ));
+        } else if !value.starts_with("http://") && !value.starts_with("https://") {
+            self.problem(format!(
+                "{key}: plane.url must start with http:// or https://, got \"{value}\""
+            ));
+        } else if let Some(bare) = value.strip_suffix('/') {
+            // Paths are built by appending, so a trailing slash would double one.
+            self.problem(format!(
+                "{key}: plane.url must not end with '/', use \"{bare}\""
+            ));
+        } else {
+            return Some(value);
+        }
+        None
+    }
+
+    /// A workspace slug or a project identifier: both are single path segments.
+    fn slug(&mut self, path: &str, item: &Item, key: &str) -> Option<String> {
+        let value = self.string(path, item, key)?;
+        if value.trim().is_empty() {
+            self.problem(format!("{key}: {path} must not be empty"));
+        } else if value.contains('/') || value.contains(char::is_whitespace) {
+            self.problem(format!(
+                "{key}: {path} must be one slug with no '/' or space, got \"{value}\""
+            ));
+        } else {
+            return Some(value);
+        }
+        None
+    }
+
+    fn token_env(&mut self, item: &Item, key: &str) -> Option<String> {
+        let value = self.string("plane.token_env", item, key)?;
+        let mut characters = value.chars();
+        let first_is_letter = characters
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
+        if !first_is_letter || !characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_') {
+            self.problem(format!(
+                "{key}: plane.token_env must be an environment variable name, got \"{value}\""
+            ));
+            return None;
+        }
+        Some(value)
     }
 
     fn unknown(&mut self, path: &str, key: &str) {
@@ -545,6 +688,7 @@ timeout_minutes = 30
                     command: "claude -p {prompt_file}".into(),
                     timeout_minutes: 30,
                 },
+                plane: None,
             }
         );
     }
@@ -737,8 +881,96 @@ timeout_minutes = 30
                     command: "codex --prompt {prompt_file} \"quoted\" C:\\tmp".into(),
                     timeout_minutes: 90,
                 },
+                plane: None,
             }
         );
+    }
+
+    const PLANE: &str = r#"
+[plane]
+url       = "https://api.plane.so"
+workspace = "acme"
+project   = "PROJ"
+token_env = "PLANE_API_KEY"
+"#;
+
+    #[test]
+    fn a_plane_table_is_read_whole() {
+        let config = parse(&format!("{VALID}{PLANE}")).expect("valid");
+        assert_eq!(
+            config.plane,
+            Some(Plane {
+                url: "https://api.plane.so".into(),
+                workspace: "acme".into(),
+                project: "PROJ".into(),
+                token_env: "PLANE_API_KEY".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn no_plane_table_is_not_a_missing_key() {
+        assert_eq!(parse(VALID).expect("valid").plane, None);
+    }
+
+    #[test]
+    fn plane_keys_are_required_once_the_table_exists() {
+        let text = format!("{VALID}\n[plane]\nurl = \"https://api.plane.so\"\n");
+        let found = messages(&text);
+        assert_eq!(
+            found,
+            [
+                "swfactory.toml: missing required key \"plane.project\"",
+                "swfactory.toml: missing required key \"plane.token_env\"",
+                "swfactory.toml: missing required key \"plane.workspace\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plane_string_is_one_problem_not_five() {
+        // Written before the tables: a bare key after `[worker]` would belong to
+        // it, and that is a different (also correct) complaint.
+        let found = messages(&format!("plane = \"acme\"\n{VALID}"));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].contains("plane must be a table, got string"));
+    }
+
+    #[test]
+    fn plane_values_are_checked_where_they_could_break_a_url_or_a_path() {
+        // Rewrite one line of the table, keeping the other three valid.
+        let line = |key: &str, value: &str| {
+            let original = PLANE
+                .lines()
+                .find(|line| line.trim_start().starts_with(&format!("{key} ")))
+                .expect("the key is in the table");
+            format!("{VALID}{PLANE}").replace(original, &format!("{key} = \"{value}\""))
+        };
+
+        assert_rejected(
+            &line("url", "api.plane.so"),
+            "plane.url must start with http:// or https://",
+        );
+        assert_rejected(
+            &line("url", "https://api.plane.so/"),
+            "plane.url must not end with '/', use \"https://api.plane.so\"",
+        );
+        assert_rejected(
+            &line("workspace", "acme/team"),
+            "plane.workspace must be one slug",
+        );
+        assert_rejected(&line("project", ""), "plane.project must not be empty");
+        assert_rejected(
+            &line("token_env", "PLANE-API-KEY"),
+            "plane.token_env must be an environment variable name",
+        );
+    }
+
+    #[test]
+    fn init_offers_a_commented_plane_block() {
+        let rendered = render(&InitValues::default());
+        assert!(rendered.contains("# [plane]"), "{rendered}");
+        assert!(rendered.contains("# token_env"), "{rendered}");
     }
 
     #[test]
