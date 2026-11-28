@@ -7,5 +7,6 @@ pub mod config;
 pub mod exec;
 pub mod plane;
 pub mod queue;
+pub mod verify;
 pub mod worker;
 pub mod worktree;
